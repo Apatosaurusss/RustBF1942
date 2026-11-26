@@ -20,6 +20,8 @@ add_library(respawn_core
   src/core/RfaArchive.cpp
   src/core/Vfs.cpp
   src/core/ZipArchive.cpp
+  src/image/Image.cpp
+  src/world/World.cpp
   src/script/ConInterpreter.cpp
   src/script/ObjectTemplate.cpp
 )
@@ -31,6 +33,9 @@ target_link_libraries(respawn-con PRIVATE respawn_core)
 
 add_executable(respawn-archive tools/respawn_archive.cpp)
 target_link_libraries(respawn-archive PRIVATE respawn_core)
+
+add_executable(respawn-map tools/respawn_map.cpp)
+target_link_libraries(respawn-map PRIVATE respawn_core)
 
 enable_testing()
 add_executable(respawn_tests tests/tests.cpp)

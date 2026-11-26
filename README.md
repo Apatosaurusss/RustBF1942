@@ -26,11 +26,12 @@ never be committed.
 | Virtual filesystem (case-insensitive, mount priority) | ✅ |
 | `.con` script interpreter (`if`/`elseIf`, `run`/`include` args, `const`/`var`, comments) | ✅ runs all 1,751 scripts in `Objects.rfa` with 0 errors |
 | Template registries (Object, Geometry, Weapon, Ai, AiPlugin, LodSelector, Kit) | ✅ data only |
-| `.sm` standard mesh | ⏳ next |
-| Terrain / levels | ⏳ |
+| Level loading: init, static objects, game modes (`Object.*`) | ✅ Marshall Island: 1,231 objects, all templates resolved |
+| Terrain heightmap + DDS (DXT1/3/5) colour map, TGA | ✅ objects sit within 0.2 m of terrain on average |
+| `.sm` standard mesh | ⏳ next: needs `standardMesh.rfa` |
 | Renderer, physics, networking | ⏳ |
 
-See [docs/ROADMAP.md](docs/ROADMAP.md).
+See [docs/ROADMAP.md](docs/ROADMAP.md) and the format notes in [docs/formats](docs/formats).
 
 ## Building
 
@@ -51,6 +52,12 @@ build/respawn-archive extract gamedata/objects.rfa out/
 
 # Load every object script the way the game does, and report coverage
 build/respawn-con --mount gamedata/objects.rfa --scan objects --dump willy
+```
+
+```bash
+# Load a level and render a top-down overview
+build/respawn-map --mount gamedata/marshall_island.rfa --mount gamedata/objects.rfa \
+    --level marshall_island --png overview.png
 ```
 
 `respawn-con` prints the templates it built and the script commands it doesn't

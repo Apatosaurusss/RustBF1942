@@ -152,8 +152,12 @@ void ConInterpreter::runNested(const Args& t, Scope& scope, const CallSite& site
     if (t.size() < 2) { log::warn("{}:{}: {} needs a file", site.file, site.line, t[0]); ++errors_; return; }
     std::string target = substitute(t[1], scope);
     // Paths are relative to the calling file's directory, falling back to VFS root.
-    std::string resolved = path::join(scope.dir, target);
-    if (!vfs_.exists(resolved)) resolved = path::normalize(target);
+    // BF1942 scripts often omit the extension (`run Init/Terrain`), so ".con" is tried as well.
+    std::string resolved;
+    for (const std::string& candidate : {path::join(scope.dir, target), path::join(scope.dir, target + ".con"),
+                                         path::normalize(target), path::normalize(target + ".con")})
+        if (vfs_.exists(candidate)) { resolved = candidate; break; }
+    if (resolved.empty()) resolved = path::join(scope.dir, target);
     Args args;
     for (size_t i = 2; i < t.size(); ++i) args.push_back(substitute(t[i], scope));
 

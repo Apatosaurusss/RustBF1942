@@ -5,6 +5,8 @@
 #include "core/Vfs.h"
 #include "script/ConInterpreter.h"
 #include "script/ObjectTemplate.h"
+#include "image/Image.h"
+#include "world/World.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -187,6 +189,63 @@ TEST(template_registry) {
     CHECK(t && t->find("geometry") && t->find("geometry")->args[0] == "house_m2");
     CHECK(ai.get("houseai") && ai.get("houseai")->type.empty());
     CHECK(con.unhandledCommands().empty());
+}
+
+// ---------------------------------------------------------------- world
+
+TEST(vec3_parse) {
+    auto v = parseVec3("827.51/104.00/-815.91");
+    CHECK(v && v->x == 827.51f && v->y == 104.0f && v->z == -815.91f);
+    CHECK(parseVec3("1/2") && parseVec3("1/2")->z == 0);
+    CHECK(!parseVec3("a/b/c"));
+}
+
+TEST(world_object_placement) {
+    Vfs vfs;
+    script::ConInterpreter con(vfs);
+    World world;
+    world.bind(con);
+    con.runString("Object.create Hangar1_M1\nObject.absolutePosition 1/2/3\nObject.rotation 90/0/0\n"
+                  "Object.geometry.scale 2/1/1\nObject.setTeam 2\n");
+    CHECK(world.objects().size() == 1);
+    auto& o = world.objects()[0];
+    CHECK(o.templateName == "hangar1_m1" && o.position.z == 3 && o.rotation.x == 90 && o.scale.x == 2 && o.team == 2);
+}
+
+TEST(terrain_heights) {
+    // 2x2 heightmap over 8 m: raw value 256 * k => k * yScale metres.
+    auto mem = std::make_unique<MemoryMount>();
+    std::string raw;
+    for (std::uint16_t v : {256, 512, 768, 1024}) { raw += char(v & 255); raw += char(v >> 8); }
+    mem->files["levels/x/heightmap.raw"] = raw;
+    Vfs vfs;
+    vfs.mount(std::move(mem));
+    std::map<std::string, script::Args> props{{"file", {"Levels\\X\\Heightmap"}}, {"worldsize", {"8"}}, {"yscale", {"0.5"}}};
+    auto t = Terrain::load(vfs, props);
+    CHECK(t && t->resolution == 2);
+    if (!t) return;
+    CHECK(t->sample(0, 0) == 0.5f && t->sample(1, 0) == 1.0f && t->sample(0, 1) == 1.5f);
+    CHECK(std::abs(t->heightAt(2, 2) - 1.25f) < 1e-5f);  // bilinear midpoint
+}
+
+// ---------------------------------------------------------------- image
+
+TEST(dds_dxt1_block) {
+    Bytes d(128, 0);
+    auto set32 = [&](size_t o, std::uint32_t v) { for (int i = 0; i < 4; ++i) d[o + i] = std::uint8_t(v >> (8 * i)); };
+    d[0] = 'D'; d[1] = 'D'; d[2] = 'S'; d[3] = ' ';
+    set32(12, 4); set32(16, 4); set32(80, 0x4);
+    d[84] = 'D'; d[85] = 'X'; d[86] = 'T'; d[87] = '1';
+    // c0 = pure red (0xF800), c1 = pure blue (0x001F); index row 0 = 0,1,2,3
+    const std::uint8_t block[8] = {0x00, 0xF8, 0x1F, 0x00, 0b11100100, 0, 0, 0};
+    d.insert(d.end(), block, block + 8);
+    auto img = decodeDds(d);
+    CHECK(img && img->width == 4);
+    if (!img) return;
+    CHECK(img->at(0, 0)[0] == 255 && img->at(0, 0)[2] == 0);
+    CHECK(img->at(1, 0)[0] == 0 && img->at(1, 0)[2] == 255);
+    CHECK(img->at(2, 0)[0] == 170 && img->at(2, 0)[2] == 85);  // 2/3 red + 1/3 blue
+    CHECK(img->at(0, 1)[0] == 255);                            // index 0
 }
 
 int main() {

@@ -4,7 +4,7 @@
 2. **Startup**: run `Mods/bf1942/Init.con` end to end and log every unhandled command.
 3. **Models**: `.sm` standard mesh, then `.rs` materials and `.dds`/`.tga` textures,
    then `.tm` tree mesh. Add a `respawn-mesh` tool that converts to glTF.
-4. **Maps**: level `.rfa` → `init.con`, terrain (`.raw` heightmap + textures),
+4. **Maps** *(data loading done: terrain, placement, game modes)*: level `.rfa` → `init.con`, terrain (`.raw` heightmap + textures),
    `StaticObjects.con` placement, game-mode objects (spawns, control points).
 5. **Viewer**: a free camera flying around a full map.
 6. **Renderer**: a modern graphics API, physically based lighting, shadows.
@@ -18,4 +18,4 @@
 Your own install, `Mods/bf1942/Archives/`: `standardMesh.rfa`, `texture.rfa`,
 `treeMesh.rfa`, `animations.rfa`, one level from `bf1942/levels/` (e.g. Wake), plus
 `Mods/bf1942/Init.con` and `Init/`.
-Already used: `objects.rfa`, `shaders.rfa`.
+Already used: `objects.rfa`, `shaders.rfa`, `Marshall_Island.rfa`.
