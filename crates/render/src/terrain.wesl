@@ -1,9 +1,14 @@
-// Terrain: the level's colour map (base_color_texture, baked lighting) multiplied by
-// the tiling detail texture, sampled in world space like the original renderer.
+// Terrain: the level's colour map (base_color_texture) multiplied by the tiling detail
+// texture, sampled in world space like the original renderer, then lit by the sun so
+// slopes shade and objects cast shadows.
+//
+// The detail is blended at two scales (to hide the repeat) and fades out with distance,
+// so the colour map's paths and fields stay readable.
 
 import bevy_pbr::render::{
     pbr_fragment::pbr_input_from_standard_material,
     pbr_functions::alpha_discard,
+    mesh_view_bindings::view,
 };
 
 @if(PREPASS_PIPELINE)
@@ -20,6 +25,9 @@ import bevy_pbr::render::{
 struct TerrainDetail {
     // x: detail repeats per metre; yzw: per-channel gain that keeps the colour map's average colour
     params: vec4<f32>,
+    // x: detail strength (0..1), y: distance where the detail has faded out,
+    // z: second-scale multiplier, w: unused
+    blend: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
@@ -36,8 +44,13 @@ fn fragment(
 ) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
-    let uv = in.world_position.xz * terrain.params.x;
-    let modulate = textureSample(detail_texture, detail_sampler, uv).rgb * terrain.params.yzw;
+    let p = in.world_position.xz;
+    let near = textureSample(detail_texture, detail_sampler, p * terrain.params.x).rgb;
+    let far = textureSample(detail_texture, detail_sampler, p * terrain.params.x * terrain.blend.z + vec2<f32>(0.37, 0.61)).rgb;
+    let detail = mix(near, far, 0.4) * terrain.params.yzw;
+    let dist = distance(in.world_position.xyz, view.world_position);
+    let fade = clamp(1.0 - dist / terrain.blend.y, 0.0, 1.0);
+    let modulate = mix(vec3<f32>(1.0), detail, terrain.blend.x * fade);
     pbr_input.material.base_color = vec4<f32>(pbr_input.material.base_color.rgb * modulate, pbr_input.material.base_color.a);
 
     pbr_input.material.base_color = alpha_discard(
@@ -50,8 +63,7 @@ fn fragment(
 @if(PREPASS_PIPELINE) {
     out = deferred_output(in, pbr_input);
 } @else {
-    // The colour map has the lighting baked in: draw it unlit (fog still applies).
-    out.color = pbr_input.material.base_color;
+    out.color = apply_pbr_lighting(pbr_input);
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 }
     return out;

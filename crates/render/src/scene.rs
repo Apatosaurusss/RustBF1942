@@ -4,7 +4,9 @@ use bevy::light::{light_consts, CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::prelude::*;
 
 use crate::prepare::Prepared;
-use crate::terrain::{TerrainDetail, TerrainMaterial, DETAIL_REPEAT_PER_METRE};
+use crate::terrain::{
+    TerrainDetail, TerrainMaterial, DETAIL_FADE_DISTANCE, DETAIL_REPEAT_PER_METRE, DETAIL_SECOND_SCALE, DETAIL_STRENGTH,
+};
 
 /// Spawns the level in [`Prepared`] (inserted as a resource) at startup.
 pub struct LevelPlugin;
@@ -66,11 +68,18 @@ fn spawn_level(
         let mesh = Mesh3d(mesh_handles[m].clone());
         match p.terrain_detail {
             Some((detail, gain)) => {
-                let base = materials.get(&mat_handles[mat]).cloned().unwrap_or_default();
+                // Lit, so slopes shade with the sun and objects cast shadows on the ground.
+                let mut base = materials.get(&mat_handles[mat]).cloned().unwrap_or_default();
+                base.unlit = false;
+                // The colour map already carries some baked light: tone it down under the sun.
+                base.base_color = Color::srgb(0.8, 0.8, 0.8);
+                base.perceptual_roughness = 1.0;
+                base.reflectance = 0.1;
                 let tm = terrain_materials.add(TerrainMaterial {
                     base,
                     extension: TerrainDetail {
                         params: Vec4::new(DETAIL_REPEAT_PER_METRE, gain.x, gain.y, gain.z),
+                        blend: Vec4::new(DETAIL_STRENGTH, DETAIL_FADE_DISTANCE, DETAIL_SECOND_SCALE, 0.0),
                         detail: Some(image_handles[detail].clone()),
                     },
                 });
