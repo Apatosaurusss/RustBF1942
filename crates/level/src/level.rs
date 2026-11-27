@@ -41,9 +41,45 @@ pub struct MeshInstance {
     /// Index into [`LoadedLevel::placed`] of the placed object this belongs to: all parts
     /// of one vehicle or building share it (hit points, destruction).
     pub placement: u32,
+    /// Skinned meshes (AnimatedMesh): the skin and where its bones sit at rest.
+    pub skin: Option<SkinRef>,
     /// The template at the root of this object, lower-cased: the vehicle for spawners
     /// (e.g. "sherman"), else the placed template. Its armour settings apply to the object.
     pub root: String,
+}
+
+/// An AnimatedMesh's skin with its bones posed from the template (tank tracks: each
+/// bone follows a road wheel, at the wheel's position plus its `useAsBone` offset).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkinRef {
+    /// VFS path of the `.skn` file.
+    pub path: String,
+    /// Bone translations in mesh space (Refractor axes), in bone order.
+    pub bones: Vec<[f32; 3]>,
+}
+
+/// Bone positions of an AnimatedBundle: each child marked `useAsBone <offset>` is the
+/// next bone, placed at the child's `setPosition` plus that offset (Refractor axes).
+pub fn skin_bones(t: &ObjectTemplate) -> Vec<[f32; 3]> {
+    let mut bones = Vec::new();
+    let mut last = [0.0f32; 3];
+    for p in &t.properties {
+        let v = p.args.first().and_then(|a| parse_vec3(a));
+        match p.name.as_str() {
+            "addtemplate" => last = [0.0; 3],
+            "setposition" => {
+                if let Some(v) = v {
+                    last = [v.x, v.y, v.z];
+                }
+            }
+            "useasbone" => {
+                let o = v.unwrap_or_default();
+                bones.push([last[0] + o.x, last[1] + o.y, last[2] + o.z]);
+            }
+            _ => {}
+        }
+    }
+    bones
 }
 
 /// Rendering settings a level's scripts set. Colours are linear 0..1 as written.
@@ -437,7 +473,19 @@ impl Expander<'_> {
         }
 
         if let Some(g) = t.find("geometry").and_then(|p| p.args.first()) {
+            let before = self.out.len();
             self.geometry(g, world, object, team);
+            // Skinned geometry (tank tracks): attach the skin, bones posed by this template.
+            if self.out.len() > before {
+                let skin = self.geoms.get(g).and_then(|gt| gt.find("setskin")).and_then(|p| p.args.first()).map(|path| {
+                    let path = path::normalize(path);
+                    let path = if path.ends_with(".skn") { path } else { format!("{path}.skn") };
+                    SkinRef { path, bones: skin_bones(t) }
+                });
+                if let Some(skin) = skin.filter(|s| !s.bones.is_empty()) {
+                    self.out[before].skin = Some(skin);
+                }
+            }
         }
 
         let kids = children(t);
@@ -483,6 +531,7 @@ impl Expander<'_> {
             object: object.to_string(),
             team,
             placement: self.placement,
+            skin: None,
             root: self.root.clone(),
         });
     }

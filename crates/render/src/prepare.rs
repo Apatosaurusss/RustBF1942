@@ -8,12 +8,13 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use respawn::model::skin::Skin;
 use respawn::model::sm::StandardMesh;
 use respawn::model::tm::{TmPartKind, TreeMesh};
 use respawn::world::Terrain;
 use respawn::{image as rimage, Vfs};
 use respawn_level::material::resolve_texture;
-use respawn_level::{LevelSettings, LoadedLevel, RsFile};
+use respawn_level::{LevelSettings, LoadedLevel, RsFile, SkinRef};
 
 /// How a mesh part is drawn. Turned into a `StandardMaterial` by the scene.
 #[derive(Clone, Debug)]
@@ -117,12 +118,19 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
     // ---- Meshes: each unique .sm once, parts shared by every instance.
     let mut mesh_parts: BTreeMap<String, Option<Vec<(usize, usize)>>> = BTreeMap::new();
     let mut sky_radius = 1.0;
-    let mut wanted: Vec<&str> = level.instances.iter().map(|i| i.mesh.as_str()).collect();
+    // Skinned meshes are converted once per pose: key = mesh + skin + bones.
+    let key_of = |mesh: &str, skin: Option<&SkinRef>| match skin {
+        Some(s) => format!("{mesh}#{}#{:?}", s.path, s.bones),
+        None => mesh.to_string(),
+    };
+    let mut wanted: Vec<(String, &str, Option<&SkinRef>)> =
+        level.instances.iter().map(|i| (key_of(&i.mesh, i.skin.as_ref()), i.mesh.as_str(), i.skin.as_ref())).collect();
     if let Some(s) = &level.settings.sky_mesh {
-        wanted.push(s);
+        wanted.push((s.clone(), s, None));
     }
-    for path in wanted {
-        if mesh_parts.contains_key(path) {
+    let mut skins: BTreeMap<String, Option<Skin>> = BTreeMap::new();
+    for (key, path, skin_ref) in wanted {
+        if mesh_parts.contains_key(&key) {
             continue;
         }
         let is_sky = level.settings.sky_mesh.as_deref() == Some(path);
@@ -134,11 +142,26 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
                     None
                 }
             };
-            mesh_parts.insert(path.to_string(), parts);
+            mesh_parts.insert(key, parts);
             continue;
         }
         let parts = match StandardMesh::load(vfs, path) {
-            Ok(sm) => {
+            Ok(mut sm) => {
+                // Pose skinned geometry (tank tracks follow their road wheels).
+                if let Some(sr) = skin_ref {
+                    let skin = skins.entry(sr.path.clone()).or_insert_with(|| Skin::load(vfs, &sr.path).ok());
+                    if let Some(skin) = skin {
+                        let bones: Vec<respawn::world::Vec3> =
+                            sr.bones.iter().map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] }).collect();
+                        for lod in &mut sm.lods {
+                            for m in &mut lod.materials {
+                                for v in &mut m.vertices {
+                                    v.position = skin.deform(v.position, &bones);
+                                }
+                            }
+                        }
+                    }
+                }
                 if is_sky {
                     let (a, b) = (sm.bounds_min, sm.bounds_max);
                     sky_radius = [a.x, a.y, a.z, b.x, b.y, b.z].iter().fold(1.0f32, |m, v| m.max(v.abs()));
@@ -151,7 +174,7 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
                 None
             }
         };
-        mesh_parts.insert(path.to_string(), parts);
+        mesh_parts.insert(key, parts);
     }
     if let Some(s) = &level.settings.sky_mesh {
         if let Some(Some(parts)) = mesh_parts.get(s) {
@@ -159,7 +182,7 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
         }
     }
     for inst in &level.instances {
-        if let Some(Some(parts)) = mesh_parts.get(&inst.mesh) {
+        if let Some(Some(parts)) = mesh_parts.get(&key_of(&inst.mesh, inst.skin.as_ref())) {
             if parts.is_empty() {
                 continue;
             }

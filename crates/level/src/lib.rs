@@ -16,5 +16,5 @@ pub mod level;
 pub mod material;
 
 pub use install::{Install, MountReport};
-pub use level::{LevelSettings, LoadOptions, LoadStats, LoadedLevel, MeshInstance};
+pub use level::{LevelSettings, LoadOptions, LoadStats, LoadedLevel, MeshInstance, SkinRef};
 pub use material::{RsFile, Subshader};

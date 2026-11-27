@@ -1,6 +1,7 @@
 //! Models: the BF1942 StandardMesh (`.sm`) format and exporters.
 
 pub mod export;
+pub mod skin;
 pub mod sm;
 pub mod tm;
 

@@ -226,3 +226,26 @@ fn tm_rejects_garbage() {
     b[0] = 3;
     assert!(TreeMesh::parse(&b).is_err());
 }
+
+#[test]
+fn skn_retail_skins_parse() {
+    use respawn::archive::RfaArchive;
+    use respawn::model::skin::Skin;
+    use respawn::Mount;
+    let dir = std::env::var_os("RESPAWN_GAME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files (x86)\EA Games\Battlefield 1942"));
+    let p = dir.join("Mods/bf1942/Archives/animations.rfa");
+    if !p.exists() {
+        println!("  (skipped: {} not present)", p.display());
+        return;
+    }
+    let a = RfaArchive::open(&p).expect("animations.rfa");
+    let (mut n, mut empty) = (0, 0);
+    for f in a.list().iter().filter(|f| f.ends_with(".skn")) {
+        let s = Skin::parse(&a.read(f).unwrap()).unwrap_or_else(|e| panic!("{f}: {e}"));
+        empty += usize::from(s.vertices.is_empty()); // a few retail skins are empty
+        n += 1;
+    }
+    assert!(n > 10 && empty * 10 < n, "{n} skins, {empty} empty");
+}
