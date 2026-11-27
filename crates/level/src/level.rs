@@ -271,7 +271,7 @@ impl LoadedLevel {
                     .map(|m| (coords::position(m.bounds_min), coords::position(m.bounds_max)))
             });
             let Some((lo, hi)) = *b else { continue };
-            let lowest = (0..8)
+            let mut lowest = (0..8)
                 .map(|i| {
                     let c = Vec3::new(
                         if i & 1 == 0 { lo.x } else { hi.x },
@@ -281,6 +281,21 @@ impl LoadedLevel {
                     inst.transform.transform_point3(c).y
                 })
                 .fold(f32::INFINITY, f32::min);
+            // Skinned parts (tracks) hang lower once posed: use their deformed vertices.
+            if let Some(sr) = &inst.skin {
+                if let (Ok(sm), Ok(skin)) =
+                    (respawn::model::sm::StandardMesh::load(vfs, &inst.mesh), respawn::model::skin::Skin::load(vfs, &sr.path))
+                {
+                    let bones: Vec<respawn::world::Vec3> =
+                        sr.bones.iter().map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] }).collect();
+                    for m in sm.lods.iter().take(1).flat_map(|l| &l.materials) {
+                        for v in &m.vertices {
+                            let p = coords::position(skin.deform(v.position, &bones));
+                            lowest = lowest.min(inst.transform.transform_point3(p).y);
+                        }
+                    }
+                }
+            }
             let g = groups.entry(inst.placement).or_insert((f32::INFINITY, Vec3::ZERO, 0.0));
             g.0 = g.0.min(lowest);
             g.1 += Vec3::from(inst.transform.translation);
