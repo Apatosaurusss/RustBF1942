@@ -44,7 +44,8 @@ with its mod path stack, like the game. `--walk` starts on foot.
 Controls: **F** switches between flying and walking, F1 hides the HUD.
 Flying: WASD, E/Q up/down, Shift faster, scroll wheel speed, hold the right mouse
 button (or press M) to look. Walking: WASD, mouse look (Esc frees the cursor),
-Space jump, C crouch, Z prone, hold Left Alt to walk slowly.
+Space jump, C crouch, Z prone, hold Left Alt to walk slowly, left mouse fire, R reload,
+1-5 weapon (K98, Thompson, BAR, Bazooka, Colt).
 
 ## Status
 
@@ -62,7 +63,8 @@ Space jump, C crouch, Z prone, hold Left Alt to walk slowly.
 | Renderer (Bevy + wgpu): terrain, meshes, `.rs` materials, trees, sky, water, fog, sun shadows | ✅ map viewer, ~140 fps |
 | Animated meshes, lightmaps, detail textures, effects | ⏳ |
 | Simulation: fixed 30 Hz tick, collision world (terrain + object collision meshes), soldier movement | ✅ first pass: walk the maps on foot |
-| Gameplay: vehicles, weapons, damage, game modes | ⏳ specs in [docs/spec](docs/spec) |
+| Weapons and damage: material table from the game's scripts, fire/reload/magazines, projectiles (30 Hz, swept-segment hits), direct-hit damage | ✅ first pass: shoot in walk mode; reproduces the spec's K98, Thompson and bazooka-vs-Sherman numbers |
+| Gameplay: hit points, soldiers as targets, vehicles, explosions, game modes | ⏳ specs in [docs/spec](docs/spec) |
 | Networking | ⏳ spec in [docs/spec/networking.md](docs/spec/networking.md) |
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) and the format notes in [docs/formats](docs/formats).

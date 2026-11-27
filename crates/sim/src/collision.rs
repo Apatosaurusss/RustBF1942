@@ -85,6 +85,18 @@ impl Heightfield {
     pub fn water_level(&self) -> f32 {
         self.terrain.water_level
     }
+
+    /// Ground material id at right-handed (x, z) from the level's material map
+    /// (`materialmap.raw`: one byte per cell, rows south to north like the heightmap).
+    pub fn material(&self, x: f32, z: f32) -> u16 {
+        let m = &self.terrain.materials;
+        let size = (m.len() as f64).sqrt() as usize;
+        if size == 0 || size * size != m.len() || self.terrain.world_size <= 0.0 {
+            return 0;
+        }
+        let cell = |v: f32| ((v / self.terrain.world_size * size as f32).floor() as isize).clamp(0, size as isize - 1) as usize;
+        u16::from(m[cell(-z) * size + cell(x)])
+    }
 }
 
 #[derive(Default)]
@@ -168,7 +180,7 @@ impl CollisionWorld {
             // Distance from the centre to the local tangent plane of the terrain.
             let dist = (centre.y - ground) * n.y;
             if dist < radius {
-                out.push(Contact { normal: n, depth: radius - dist, material: 0, terrain: true });
+                out.push(Contact { normal: n, depth: radius - dist, material: h.material(centre.x, centre.z), terrain: true });
             }
         }
         let mut seen: Vec<u32> = Vec::new();
@@ -253,7 +265,7 @@ impl CollisionWorld {
                             }
                         }
                         let p = start + d * hi;
-                        take(SegmentHit { t: hi, point: p, normal: h.normal(p.x, p.z), material: 0, kind: HitKind::Terrain });
+                        take(SegmentHit { t: hi, point: p, normal: h.normal(p.x, p.z), material: h.material(p.x, p.z), kind: HitKind::Terrain });
                         break;
                     }
                     prev_t = t;

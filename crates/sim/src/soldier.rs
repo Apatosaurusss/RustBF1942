@@ -222,9 +222,15 @@ impl Soldier {
                         // Ground contacts push straight up so soldiers don't slide down walkable slopes.
                         let push = if c.normal.y > GROUND_NORMAL_Y { Vec3::Y * (c.depth / c.normal.y) } else { c.normal * c.depth };
                         self.position += push;
-                        let into = self.velocity.dot(c.normal);
-                        if into < 0.0 {
-                            self.velocity -= c.normal * into;
+                        if c.normal.y > GROUND_NORMAL_Y {
+                            // Walkable ground only stops the fall; projecting gravity onto the
+                            // slope would make standing soldiers creep downhill.
+                            self.velocity.y = self.velocity.y.max(0.0);
+                        } else {
+                            let into = self.velocity.dot(c.normal);
+                            if into < 0.0 {
+                                self.velocity -= c.normal * into;
+                            }
                         }
                         if c.normal.y > GROUND_NORMAL_Y {
                             grounded = true;
@@ -318,6 +324,23 @@ mod tests {
         run(&mut s, &w, SoldierInput { forward: 1.0, stance: Stance::Prone, ..Default::default() }, 60);
         let h = Vec3::new(s.velocity.x, 0.0, s.velocity.z).length();
         assert!((h - 1.0).abs() < 0.05, "prone {h}");
+    }
+
+    #[test]
+    fn standing_still_on_a_slope_does_not_creep() {
+        let mut w = CollisionWorld::default();
+        // A 20 degree slope rising toward -z.
+        let rise = 20f32.to_radians().tan() * 200.0;
+        let (a, b, c, d) =
+            (Vec3::new(-100.0, 0.0, 100.0), Vec3::new(100.0, 0.0, 100.0), Vec3::new(100.0, rise, -100.0), Vec3::new(-100.0, rise, -100.0));
+        w.push_tri(Tri { a, b, c, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
+        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
+        let mut s = Soldier::spawn(Vec3::new(0.0, rise / 2.0 + 0.5, 0.0), 0.0);
+        run(&mut s, &w, SoldierInput::default(), 30);
+        let p0 = s.position;
+        run(&mut s, &w, SoldierInput::default(), 90);
+        assert!(s.on_ground);
+        assert!((s.position - p0).length() < 0.02, "moved {}", (s.position - p0).length());
     }
 
     #[test]
