@@ -1,0 +1,34 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/*"]
+default-members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+respawn = { path = "crates/data", package = "respawn-data" }
+respawn-level = { path = "crates/level" }
+respawn-render = { path = "crates/render" }
+respawn-sim = { path = "crates/sim" }
+bevy = { version = "0.20.1", features = ["free_camera"] }
+glam = "0.33"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crc32fast = "1"
+
+[profile.dev]
+# Archive, terrain and mesh code is slow unoptimized; tests read full retail archives.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# What `cargo map` builds: release speed with fast incremental rebuilds (like IW4L's play profile).
+[profile.play]
+inherits = "release"
+debug = "line-tables-only"
+incremental = true
+codegen-units = 64

@@ -1,0 +1,6 @@
+# Shortcuts, in the spirit of IW4L's `make map <name>`:
+#   cargo map marshall_island
+#   cargo levels
+[alias]
+map = "run --profile play -p launcher -- map"
+levels = "run --profile play -p launcher -- levels"

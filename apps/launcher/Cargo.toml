@@ -1,0 +1,18 @@
+[package]
+name = "launcher"
+description = "Respawn: run Battlefield 1942 levels from your own install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "respawn"
+path = "src/main.rs"
+
+[dependencies]
+respawn.workspace = true
+respawn-level.workspace = true
+respawn-render.workspace = true
+respawn-sim.workspace = true
+bevy.workspace = true

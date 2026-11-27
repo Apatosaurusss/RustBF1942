@@ -1,0 +1,15 @@
+[package]
+name = "respawn-render"
+description = "Bevy renderer for BF1942 levels: terrain, static meshes, materials, sky, water, fog"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "respawn_render"
+
+[dependencies]
+respawn.workspace = true
+respawn-level.workspace = true
+bevy.workspace = true

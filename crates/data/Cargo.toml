@@ -1,0 +1,15 @@
+[package]
+name = "respawn-data"
+description = "Refractor data formats: VFS, .rfa/.zip archives, .con scripts, templates, terrain, images, .sm meshes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# Kept short: `use respawn::vfs::Vfs`.
+name = "respawn"
+
+[dependencies]
+flate2.workspace = true
+crc32fast.workspace = true

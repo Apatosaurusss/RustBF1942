@@ -6,6 +6,8 @@
 #include "script/ConInterpreter.h"
 #include "script/ObjectTemplate.h"
 #include "image/Image.h"
+#include "model/MeshExport.h"
+#include "model/StandardMesh.h"
 #include "world/World.h"
 
 #include <cstdio>
@@ -216,7 +218,7 @@ TEST(terrain_heights) {
     // 2x2 heightmap over 8 m: raw value 256 * k => k * yScale metres.
     auto mem = std::make_unique<MemoryMount>();
     std::string raw;
-    for (std::uint16_t v : {256, 512, 768, 1024}) { raw += char(v & 255); raw += char(v >> 8); }
+    for (int v : {256, 512, 768, 1024}) { raw += char(v & 255); raw += char(v >> 8); }
     mem->files["levels/x/heightmap.raw"] = raw;
     Vfs vfs;
     vfs.mount(std::move(mem));
@@ -246,6 +248,157 @@ TEST(dds_dxt1_block) {
     CHECK(img->at(1, 0)[0] == 0 && img->at(1, 0)[2] == 255);
     CHECK(img->at(2, 0)[0] == 170 && img->at(2, 0)[2] == 85);  // 2/3 red + 1/3 blue
     CHECK(img->at(0, 1)[0] == 255);                            // index 0
+}
+
+// ---------------------------------------------------------------- model
+
+// A small mesh built in code: version 10, one collision block, a textured
+// quad with lightmap UVs in LOD 0, a triangle in LOD 1, an empty LOD 2.
+static model::StandardMesh makeTestMesh() {
+    using namespace model;
+    StandardMesh m;
+    m.version = 10;
+    m.unknownV10 = 1;
+    m.boundsMin = {-1, 0, -2};
+    m.boundsMax = {1, 0, 2};
+    SmMaterial quad;
+    quad.name = "test_m1_Material0";
+    quad.format = 0x2411;
+    quad.flags = 2;
+    quad.vertices = {
+        {{-1, 0, -2}, {0, 1, 0}, {0, 1}, {0, 0}},
+        {{1, 0, -2}, {0, 1, 0}, {1, 1}, {1, 0}},
+        {{1, 0, 2}, {0, 1, 0}, {1, 0}, {1, 1}},
+        {{-1, 0, 2}, {0, 1, 0}, {0, 0}, {0, 1}},
+    };
+    quad.indices = {0, 1, 2, 0, 2, 3};
+    SmMaterial tri;
+    tri.name = "test_m1_Material1";
+    tri.vertices = {{{0, 0, 0}, {0, 1, 0}, {0, 0}, {}}, {{1, 0, 0}, {0, 1, 0}, {1, 0}, {}}, {{0, 0, 1}, {0, 1, 0}, {0, 1}, {}}};
+    tri.indices = {0, 1, 2};
+    m.lods.resize(3);
+    m.lods[0].materials = {quad};
+    m.lods[1].materials = {tri};
+    SmCollision c;
+    c.version = 5;
+    c.vertices = {{{0, 0, 0}, 7}, {{1, 0, 0}, 7}, {{0, 1, 0}, 7}};
+    c.faces = {{{0, 1, 2}, 7}};
+    m.collision = {c};
+    m.trailer = Bytes{0xFC, 0xC2, 0xC3, 0x99, 3, 0, 0, 0};
+    return m;
+}
+
+TEST(sm_roundtrip_hand_built) {
+    auto bytes = makeTestMesh().serialize();
+    std::string err;
+    auto m = model::StandardMesh::parse(bytes, &err);
+    CHECK(m.has_value());
+    if (!m) { std::fprintf(stderr, "  %s\n", err.c_str()); return; }
+    CHECK(m->version == 10 && m->unknownV10 == 1);
+    CHECK(m->lods.size() == 3 && m->usedLodCount() == 2);
+    auto& q = m->lods[0].materials.at(0);
+    CHECK(q.name == "test_m1_Material0" && q.hasUv1() && q.stride() == 40 && q.flags == 2);
+    CHECK(q.vertices.size() == 4 && q.vertices[2].position.z == 2 && q.vertices[3].uv1[1] == 1);
+    CHECK((q.indices == std::vector<std::uint16_t>{0, 1, 2, 0, 2, 3}));
+    CHECK(m->lods[1].materials.at(0).stride() == 32);
+    CHECK(m->collision.size() == 1 && m->collision[0].faces.size() == 1 && m->collision[0].vertices[2].material == 7);
+    CHECK(m->trailer.size() == 8);
+    CHECK(m->serialize() == bytes);  // parsed data re-encodes to the same bytes
+}
+
+TEST(sm_rejects_truncated_and_corrupt) {
+    auto bytes = makeTestMesh().serialize();
+    // Every proper prefix must fail cleanly (no crash, no exception).
+    int accepted = 0;
+    for (size_t n = 0; n < bytes.size(); ++n)
+        if (model::StandardMesh::parse(Bytes(bytes.begin(), bytes.begin() + n))) ++accepted;
+    CHECK(accepted == 0);
+    // Trailing garbage is an error.
+    Bytes longer = bytes;
+    longer.push_back(0);
+    CHECK(!model::StandardMesh::parse(longer));
+    // A huge vertex count must be rejected before allocating. The count sits right
+    // after the format and stride of the first material header (format 0x2411).
+    Bytes huge = bytes;
+    for (size_t i = 0; i + 8 <= huge.size(); ++i) {
+        if (huge[i] == 0x11 && huge[i + 1] == 0x24 && huge[i + 4] == 40) {
+            huge[i + 8] = huge[i + 9] = huge[i + 10] = huge[i + 11] = 0xFF;
+            break;
+        }
+    }
+    std::string err;
+    CHECK(!model::StandardMesh::parse(huge, &err) && err.find("truncated") != std::string::npos);
+    // An index outside the material's vertices is an error.
+    auto bad = makeTestMesh();
+    bad.lods[1].materials[0].indices[2] = 3;
+    CHECK(!model::StandardMesh::parse(bad.serialize()));
+}
+
+TEST(sm_triangle_strip) {
+    model::SmMaterial s;
+    s.primitive = model::SmPrimitive::TriangleStrip;
+    s.vertices.resize(5);
+    s.indices = {0, 1, 2, 3, 3, 4};  // two triangles, then two degenerate ones
+    auto t = s.triangles();
+    CHECK(t.size() == 2);
+    CHECK(t.size() == 2 && t[0] == (std::array<std::uint16_t, 3>{0, 1, 2}) && t[1] == (std::array<std::uint16_t, 3>{2, 1, 3}));
+    // Strips need not have a multiple of 3 indices, and survive a round trip.
+    auto m = makeTestMesh();
+    m.lods[1].materials[0].primitive = model::SmPrimitive::TriangleStrip;
+    m.lods[1].materials[0].indices = {0, 1, 2, 1};
+    auto bytes = m.serialize();
+    auto p = model::StandardMesh::parse(bytes);
+    CHECK(p && p->lods[1].materials[0].primitive == model::SmPrimitive::TriangleStrip && p->serialize() == bytes);
+}
+
+TEST(sm_export_obj_and_glb) {
+    auto m = makeTestMesh();
+    model::ExportOptions opt;
+    opt.collision = true;
+    std::string obj = model::toObj(m, opt);
+    // z negated, winding reversed (0,2,1), v flipped for OBJ.
+    CHECK(obj.find("v -1 0 2\n") != std::string::npos);
+    CHECK(obj.find("f 1/1/1 3/3/3 2/2/2\n") != std::string::npos);
+    CHECK(obj.find("vt 0 0\n") != std::string::npos);
+    CHECK(obj.find("usemtl test_m1_Material0") != std::string::npos);
+    CHECK(obj.find("g collision0") != std::string::npos);
+
+    Bytes glb = model::toGlb(m, opt);
+    auto rd = [&](size_t o) { return std::uint32_t(glb[o]) | (std::uint32_t(glb[o + 1]) << 8) | (std::uint32_t(glb[o + 2]) << 16) | (std::uint32_t(glb[o + 3]) << 24); };
+    CHECK(glb.size() > 28 && rd(0) == 0x46546C67 && rd(4) == 2 && rd(8) == glb.size());
+    std::uint32_t jsonLen = rd(12);
+    CHECK(jsonLen % 4 == 0 && rd(16) == 0x4E4F534A);
+    std::string json(glb.begin() + 20, glb.begin() + 20 + jsonLen);
+    CHECK(json.find("\"TEXCOORD_1\"") != std::string::npos);
+    CHECK(json.find("\"min\":[-1,0,-2],\"max\":[1,0,2]") != std::string::npos);
+    CHECK(json.find("\"collision0\"") != std::string::npos);
+    size_t binHeader = 20 + jsonLen;
+    CHECK(rd(binHeader + 4) == 0x004E4942 && binHeader + 8 + rd(binHeader) == glb.size());
+}
+
+TEST(sm_retail_standardmesh) {
+    // Base game and the 1.6 patch archive (which adds triangle strips).
+    int meshes = 0, bad = 0, roundTrip = 0;
+    for (const char* name : {"standardmesh.rfa", "standardmesh_001.rfa"}) {
+        fs::path p = fs::path(RESPAWN_GAMEDATA) / name;
+        if (!fs::exists(p)) { std::printf("  (skipped: %s not present)\n", p.string().c_str()); continue; }
+        auto a = RfaArchive::open(p);
+        CHECK(a != nullptr);
+        if (!a) continue;
+        for (auto& f : a->list()) {
+            if (!f.ends_with(".sm")) continue;
+            ++meshes;
+            auto data = a->read(f);
+            std::string err;
+            auto m = data ? model::StandardMesh::parse(*data, &err) : std::nullopt;
+            if (!m) { ++bad; std::fprintf(stderr, "  %s: %s\n", f.c_str(), err.c_str()); continue; }
+            if (m->serialize() != *data) ++roundTrip;
+        }
+    }
+    if (meshes == 0) return;
+    CHECK(meshes > 1000);
+    CHECK(bad == 0);
+    CHECK(roundTrip == 0);
 }
 
 int main() {

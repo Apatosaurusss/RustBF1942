@@ -1,0 +1,15 @@
+[package]
+name = "respawn-sim"
+description = "Engine-independent BF1942 simulation: fixed 30 Hz tick, collision world, soldier movement"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "respawn_sim"
+
+[dependencies]
+respawn.workspace = true
+respawn-level.workspace = true
+glam.workspace = true

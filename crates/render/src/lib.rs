@@ -1,0 +1,12 @@
+//! Bevy renderer for Battlefield 1942 levels.
+//!
+//! [`prepare::prepare`] converts a [`respawn_level::LoadedLevel`] into Bevy
+//! meshes, mip-mapped textures and material descriptions on the CPU, in
+//! parallel, before the app starts. [`LevelPlugin`] then spawns it: terrain
+//! tiles, static objects and parked vehicles, sky dome, water, sun and fog.
+
+pub mod prepare;
+mod scene;
+
+pub use prepare::{prepare, MaterialDesc, PrepareStats, Prepared};
+pub use scene::{sky_far, LevelPlugin, SkyDome};

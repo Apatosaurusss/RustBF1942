@@ -21,6 +21,8 @@ add_library(respawn_core
   src/core/Vfs.cpp
   src/core/ZipArchive.cpp
   src/image/Image.cpp
+  src/model/MeshExport.cpp
+  src/model/StandardMesh.cpp
   src/world/World.cpp
   src/script/ConInterpreter.cpp
   src/script/ObjectTemplate.cpp
@@ -37,8 +39,11 @@ target_link_libraries(respawn-archive PRIVATE respawn_core)
 add_executable(respawn-map tools/respawn_map.cpp)
 target_link_libraries(respawn-map PRIVATE respawn_core)
 
+add_executable(respawn-mesh tools/respawn_mesh.cpp)
+target_link_libraries(respawn-mesh PRIVATE respawn_core)
+
 enable_testing()
 add_executable(respawn_tests tests/tests.cpp)
 target_link_libraries(respawn_tests PRIVATE respawn_core)
-target_compile_definitions(respawn_tests PRIVATE RESPAWN_GAMEDATA="${CMAKE_CURRENT_SOURCE_DIR}/gamedata")
+target_compile_definitions(respawn_tests PRIVATE RESPAWN_GAMEDATA="${CMAKE_CURRENT_SOURCE_DIR}/../../gamedata")
 add_test(NAME respawn_tests COMMAND respawn_tests)
