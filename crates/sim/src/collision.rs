@@ -16,10 +16,14 @@ use respawn_level::MeshInstance;
 /// Size of a cell of the triangle grid, metres.
 const CELL: f32 = 8.0;
 
-/// Which queries a triangle takes part in.
+/// Which queries a triangle takes part in. Objects with two collision blocks have a
+/// coarse block 0 (closed hulls: vehicle-vs-world) and a detailed block 1 with open
+/// doorways and interiors, which soldiers walk on and projectiles hit.
 pub const WALK: u8 = 1;
-/// Projectiles test an object's second collision block (the bullet LOD) when it has one.
+/// Projectiles test the detailed block (block 1) when an object has one.
 pub const BULLET: u8 = 2;
+/// Vehicle-vs-world collision (block 0); not used by any query yet.
+pub const VEHICLE: u8 = 4;
 
 /// `Tri::object` for triangles that belong to no placed object.
 pub const NO_OBJECT: u32 = u32::MAX;
@@ -130,9 +134,13 @@ impl CollisionWorld {
         for inst in instances.iter().filter(|i| i.mesh.ends_with(".sm")) {
             let local = cache.entry(inst.mesh.as_str()).or_insert_with(|| match StandardMesh::load(vfs, &inst.mesh) {
                 Ok(sm) if !sm.collision.is_empty() => {
-                    // Block 0 is walked on; block 1 (when present) is what projectiles hit.
-                    let blocks: Vec<(usize, u8)> =
-                        if sm.collision.len() >= 2 { vec![(0, WALK), (1, BULLET)] } else { vec![(0, WALK | BULLET)] };
+                    // Block 0 is the coarse vehicle hull; block 1 (when present) is the
+                    // detailed mesh soldiers walk on and projectiles hit.
+                    let blocks: Vec<(usize, u8)> = if sm.collision.len() >= 2 {
+                        vec![(0, VEHICLE), (1, WALK | BULLET)]
+                    } else {
+                        vec![(0, WALK | BULLET | VEHICLE)]
+                    };
                     let mut tris = Vec::new();
                     for (bi, flags) in blocks {
                         let c = &sm.collision[bi];
