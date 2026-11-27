@@ -289,8 +289,8 @@ mod tests {
         let mut w = CollisionWorld::default();
         let s = 200.0;
         let (a, b, c, d) = (Vec3::new(-s, 0.0, -s), Vec3::new(s, 0.0, -s), Vec3::new(s, 0.0, s), Vec3::new(-s, 0.0, s));
-        w.push_tri(Tri { a, b, c, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
-        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
+        w.push_tri(Tri { a, b, c, material: 1, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
+        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
         w
     }
 
@@ -333,8 +333,8 @@ mod tests {
         let rise = 20f32.to_radians().tan() * 200.0;
         let (a, b, c, d) =
             (Vec3::new(-100.0, 0.0, 100.0), Vec3::new(100.0, 0.0, 100.0), Vec3::new(100.0, rise, -100.0), Vec3::new(-100.0, rise, -100.0));
-        w.push_tri(Tri { a, b, c, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
-        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: crate::collision::WALK | crate::collision::BULLET });
+        w.push_tri(Tri { a, b, c, material: 1, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
+        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
         let mut s = Soldier::spawn(Vec3::new(0.0, rise / 2.0 + 0.5, 0.0), 0.0);
         run(&mut s, &w, SoldierInput::default(), 30);
         let p0 = s.position;
@@ -365,8 +365,8 @@ mod tests {
         let mut w = flat();
         // A wall across z = -3, facing +z.
         let (a, b, c, d) = (Vec3::new(-10.0, 0.0, -3.0), Vec3::new(10.0, 0.0, -3.0), Vec3::new(10.0, 4.0, -3.0), Vec3::new(-10.0, 4.0, -3.0));
-        w.push_tri(Tri { a, b, c, material: 2, flags: crate::collision::WALK | crate::collision::BULLET });
-        w.push_tri(Tri { a, b: c, c: d, material: 2, flags: crate::collision::WALK | crate::collision::BULLET });
+        w.push_tri(Tri { a, b, c, material: 2, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
+        w.push_tri(Tri { a, b: c, c: d, material: 2, flags: crate::collision::WALK | crate::collision::BULLET, object: crate::collision::NO_OBJECT });
         let mut s = Soldier::spawn(Vec3::ZERO, 0.0);
         run(&mut s, &w, SoldierInput { forward: 1.0, ..Default::default() }, 90);
         assert!(s.position.z > -3.0 + BODY_RADIUS - 0.05, "{}", s.position.z);

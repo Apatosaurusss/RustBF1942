@@ -38,6 +38,12 @@ pub struct MeshInstance {
     pub object: String,
     /// Team for spawned vehicles and team-owned objects (0 = none).
     pub team: i32,
+    /// Index into [`LoadedLevel::placed`] of the placed object this belongs to: all parts
+    /// of one vehicle or building share it (hit points, destruction).
+    pub placement: u32,
+    /// The template at the root of this object, lower-cased: the vehicle for spawners
+    /// (e.g. "sherman"), else the placed template. Its armour settings apply to the object.
+    pub root: String,
 }
 
 /// Rendering settings a level's scripts set. Colours are linear 0..1 as written.
@@ -182,9 +188,21 @@ impl LoadedLevel {
         let objects = templates["objecttemplate"].borrow();
         let geoms = geoms.borrow();
         let mut ex =
-            Expander { vfs: &vfs.borrow(), objects: &objects, geoms: &geoms, opt, level_dir: &dir, out: Vec::new(), stats: &mut stats };
-        for o in &placed {
+            Expander {
+                vfs: &vfs.borrow(),
+                objects: &objects,
+                geoms: &geoms,
+                opt,
+                level_dir: &dir,
+                out: Vec::new(),
+                stats: &mut stats,
+                placement: 0,
+                root: String::new(),
+            };
+        for (i, o) in placed.iter().enumerate() {
             let t = coords::transform(o.position, o.rotation, o.scale);
+            ex.placement = i as u32;
+            ex.root = o.template_name.clone();
             ex.expand(&o.template_name, t, &o.template_name, o.team, 0);
         }
         let instances = std::mem::take(&mut ex.out);
@@ -269,6 +287,8 @@ struct Expander<'a> {
     level_dir: &'a str,
     out: Vec<MeshInstance>,
     stats: &'a mut LoadStats,
+    placement: u32,
+    root: String,
 }
 
 /// A template's children in declaration order with their local transforms:
@@ -357,7 +377,9 @@ impl Expander<'_> {
                 .collect();
             let pick = choices.iter().find(|(tm, _)| *tm == team).or(choices.first());
             if let Some((tm, vehicle)) = pick.cloned() {
+                let outer = std::mem::replace(&mut self.root, vehicle.clone());
                 self.expand(&vehicle, world, object, tm, depth + 1);
+                self.root = outer;
             }
             return;
         }
@@ -401,7 +423,14 @@ impl Expander<'_> {
             *self.stats.missing_meshes.entry(candidates.last().cloned().unwrap_or_default()).or_insert(0) += 1;
             return;
         };
-        self.out.push(MeshInstance { mesh, transform: world, object: object.to_string(), team });
+        self.out.push(MeshInstance {
+            mesh,
+            transform: world,
+            object: object.to_string(),
+            team,
+            placement: self.placement,
+            root: self.root.clone(),
+        });
     }
 }
 

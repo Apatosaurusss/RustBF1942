@@ -21,6 +21,9 @@ pub const WALK: u8 = 1;
 /// Projectiles test an object's second collision block (the bullet LOD) when it has one.
 pub const BULLET: u8 = 2;
 
+/// `Tri::object` for triangles that belong to no placed object.
+pub const NO_OBJECT: u32 = u32::MAX;
+
 /// Shoot-through collision material (weapons spec 11, step 4).
 pub const SHOOT_THROUGH_MATERIAL: u16 = 90;
 
@@ -33,6 +36,8 @@ pub struct Tri {
     pub material: u16,
     /// [`WALK`] and/or [`BULLET`].
     pub flags: u8,
+    /// Placement index of the object this triangle belongs to ([`NO_OBJECT`] for none).
+    pub object: u32,
 }
 
 /// What a swept segment hit first.
@@ -51,6 +56,8 @@ pub struct SegmentHit {
     pub normal: Vec3,
     pub material: u16,
     pub kind: HitKind,
+    /// The placed object hit ([`NO_OBJECT`] for terrain and water).
+    pub object: u32,
 }
 
 /// A push-out contact: move the sphere centre by `normal * depth`.
@@ -104,6 +111,8 @@ pub struct CollisionWorld {
     pub heightfield: Option<Heightfield>,
     pub tris: Vec<Tri>,
     grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Destroyed objects: their triangles are ignored by every query.
+    pub disabled: std::collections::HashSet<u32>,
     /// Meshes whose collision could not be read, for diagnostics.
     pub failed_meshes: Vec<String>,
 }
@@ -141,7 +150,7 @@ impl CollisionWorld {
             match local {
                 Some(tris) => {
                     for &(a, b, c, material, flags) in tris.iter() {
-                        world.add_tri(&inst.transform, a, b, c, material, flags);
+                        world.add_tri(&inst.transform, a, b, c, material, flags, inst.placement);
                     }
                 }
                 None => world.failed_meshes.push(inst.mesh.clone()),
@@ -150,8 +159,9 @@ impl CollisionWorld {
         world
     }
 
-    fn add_tri(&mut self, t: &Affine3A, a: Vec3, b: Vec3, c: Vec3, material: u16, flags: u8) {
-        let tri = Tri { a: t.transform_point3(a), b: t.transform_point3(b), c: t.transform_point3(c), material, flags };
+    #[allow(clippy::too_many_arguments)]
+    fn add_tri(&mut self, t: &Affine3A, a: Vec3, b: Vec3, c: Vec3, material: u16, flags: u8, object: u32) {
+        let tri = Tri { a: t.transform_point3(a), b: t.transform_point3(b), c: t.transform_point3(c), material, flags, object };
         if (tri.b - tri.a).cross(tri.c - tri.a).length_squared() < 1e-12 {
             return; // degenerate
         }
@@ -193,7 +203,7 @@ impl CollisionWorld {
                     }
                     seen.push(i);
                     let t = &self.tris[i as usize];
-                    if t.flags & WALK == 0 {
+                    if t.flags & WALK == 0 || self.disabled.contains(&t.object) {
                         continue;
                     }
                     let p = closest_point_on_triangle(centre, t.a, t.b, t.c);
@@ -213,7 +223,7 @@ impl CollisionWorld {
         if let Some(list) = self.grid.get(&(cell_of(x), cell_of(z))) {
             for &i in list {
                 let t = &self.tris[i as usize];
-                if t.flags & WALK == 0 {
+                if t.flags & WALK == 0 || self.disabled.contains(&t.object) {
                     continue;
                 }
                 if let Some(y) = ray_down(x, z, t) {
@@ -265,7 +275,7 @@ impl CollisionWorld {
                             }
                         }
                         let p = start + d * hi;
-                        take(SegmentHit { t: hi, point: p, normal: h.normal(p.x, p.z), material: h.material(p.x, p.z), kind: HitKind::Terrain });
+                        take(SegmentHit { t: hi, point: p, normal: h.normal(p.x, p.z), material: h.material(p.x, p.z), kind: HitKind::Terrain, object: NO_OBJECT });
                         break;
                     }
                     prev_t = t;
@@ -275,7 +285,7 @@ impl CollisionWorld {
                 let w = h.water_level();
                 if start.y >= w && end.y < w {
                     let t = (start.y - w) / (start.y - end.y);
-                    take(SegmentHit { t, point: start + d * t, normal: Vec3::Y, material: 1, kind: HitKind::Water });
+                    take(SegmentHit { t, point: start + d * t, normal: Vec3::Y, material: 1, kind: HitKind::Water, object: NO_OBJECT });
                 }
             }
         }
@@ -303,7 +313,7 @@ impl CollisionWorld {
                 }
                 seen.push(i);
                 let tri = &self.tris[i as usize];
-                if tri.flags & BULLET == 0 || tri.material == SHOOT_THROUGH_MATERIAL {
+                if tri.flags & BULLET == 0 || tri.material == SHOOT_THROUGH_MATERIAL || self.disabled.contains(&tri.object) {
                     continue;
                 }
                 if let Some(t) = segment_triangle(start, d, tri.a, tri.b, tri.c) {
@@ -311,7 +321,7 @@ impl CollisionWorld {
                     if n.dot(d) > 0.0 {
                         n = -n;
                     }
-                    take(SegmentHit { t, point: start + d * t, normal: n, material: tri.material, kind: HitKind::Object });
+                    take(SegmentHit { t, point: start + d * t, normal: n, material: tri.material, kind: HitKind::Object, object: tri.object });
                 }
             }
         }
@@ -401,8 +411,8 @@ mod tests {
     fn floor(y: f32) -> CollisionWorld {
         let mut w = CollisionWorld::default();
         let (a, b, c, d) = (Vec3::new(-10.0, y, -10.0), Vec3::new(10.0, y, -10.0), Vec3::new(10.0, y, 10.0), Vec3::new(-10.0, y, 10.0));
-        w.push_tri(Tri { a, b, c, material: 1, flags: WALK | BULLET });
-        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: WALK | BULLET });
+        w.push_tri(Tri { a, b, c, material: 1, flags: WALK | BULLET, object: NO_OBJECT });
+        w.push_tri(Tri { a, b: c, c: d, material: 1, flags: WALK | BULLET, object: NO_OBJECT });
         w
     }
 
@@ -410,7 +420,7 @@ mod tests {
     fn segments_hit_the_nearest_surface_and_skip_material_90() {
         let mut w = floor(0.0);
         let (a, b, c) = (Vec3::new(-5.0, 2.0, -5.0), Vec3::new(5.0, 2.0, -5.0), Vec3::new(0.0, 2.0, 5.0));
-        w.push_tri(Tri { a, b, c, material: SHOOT_THROUGH_MATERIAL, flags: BULLET });
+        w.push_tri(Tri { a, b, c, material: SHOOT_THROUGH_MATERIAL, flags: BULLET, object: NO_OBJECT });
         let h = w.segment_hit(Vec3::new(0.5, 10.0, 0.5), Vec3::new(0.5, -10.0, 0.5), true).expect("hit");
         assert_eq!(h.kind, HitKind::Object);
         assert!((h.t - 0.5).abs() < 1e-5 && h.normal.y > 0.99 && h.material == 1, "{h:?}");

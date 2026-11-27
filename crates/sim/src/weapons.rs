@@ -47,6 +47,12 @@ pub struct ProjectileDef {
     pub material2: u32,
     pub die_after_collision: bool,
     pub detonate_on_water: bool,
+    /// Explodes where it hits (with `damage_type` 1).
+    pub has_collision_effect: bool,
+    /// Explosion radius, metres (template default 10).
+    pub radius: f32,
+    /// Vertical scale of explosion distance (`YModOnExplosion`, default 1).
+    pub y_mod: f32,
 }
 
 impl ProjectileDef {
@@ -64,7 +70,15 @@ impl ProjectileDef {
             material2: num(t, "material2").map_or(0, |v| v.max(0.0) as u32),
             die_after_collision: flag("dieaftercoll", true),
             detonate_on_water: flag("detonateonwatercollision", true),
+            has_collision_effect: flag("hascollisioneffect", false),
+            radius: num(t, "radius").unwrap_or(10.0),
+            y_mod: num(t, "ymodonexplosion").unwrap_or(1.0),
         }
+    }
+
+    /// Explodes on contact (hit-detection spec 3.5: `damageType 1` + `hasCollisionEffect 1`).
+    pub fn explodes_on_contact(&self) -> bool {
+        self.damage_type == 1 && self.has_collision_effect
     }
 }
 
@@ -253,6 +267,9 @@ mod tests {
                 material2: 0,
                 die_after_collision: true,
                 detonate_on_water: true,
+                has_collision_effect: true,
+                radius: 10.0,
+                y_mod: 1.0,
             },
             velocity: 1000.0,
             round_of_fire: rof,

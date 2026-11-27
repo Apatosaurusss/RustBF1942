@@ -85,6 +85,9 @@ mod tests {
             material2: 0,
             die_after_collision: true,
             detonate_on_water: true,
+            has_collision_effect: true,
+            radius: 10.0,
+            y_mod: 1.0,
         }
     }
 

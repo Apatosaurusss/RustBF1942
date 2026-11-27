@@ -10,6 +10,7 @@
 pub mod clock;
 pub mod collision;
 pub mod damage;
+pub mod health;
 pub mod materials;
 pub mod projectile;
 pub mod soldier;

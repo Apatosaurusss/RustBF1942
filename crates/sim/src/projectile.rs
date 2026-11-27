@@ -72,8 +72,8 @@ mod tests {
         let mut w = CollisionWorld::default();
         let (a, b, c, d) =
             (Vec3::new(-50.0, -50.0, z), Vec3::new(50.0, -50.0, z), Vec3::new(50.0, 50.0, z), Vec3::new(-50.0, 50.0, z));
-        w.push_tri(Tri { a, b, c, material: 52, flags: WALK | BULLET });
-        w.push_tri(Tri { a, b: c, c: d, material: 52, flags: WALK | BULLET });
+        w.push_tri(Tri { a, b, c, material: 52, flags: WALK | BULLET, object: crate::collision::NO_OBJECT });
+        w.push_tri(Tri { a, b: c, c: d, material: 52, flags: WALK | BULLET, object: crate::collision::NO_OBJECT });
         w
     }
 
