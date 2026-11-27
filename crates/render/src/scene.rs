@@ -4,13 +4,17 @@ use bevy::light::{light_consts, CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::prelude::*;
 
 use crate::prepare::Prepared;
+use crate::terrain::{TerrainDetail, TerrainMaterial, DETAIL_REPEAT_PER_METRE};
 
 /// Spawns the level in [`Prepared`] (inserted as a resource) at startup.
 pub struct LevelPlugin;
 
 impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_level).add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate));
+        bevy::asset::embedded_asset!(app, "terrain.wesl");
+        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
+            .add_systems(Startup, spawn_level)
+            .add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate));
     }
 }
 
@@ -32,6 +36,7 @@ fn spawn_level(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
 ) {
     let p = &mut *prepared;
     let mesh_handles: Vec<Handle<Mesh>> = std::mem::take(&mut p.meshes).into_iter().map(|m| meshes.add(m)).collect();
@@ -56,9 +61,25 @@ fn spawn_level(
         })
         .collect();
 
-    // Terrain
+    // Terrain: colour map times the tiling detail texture when the level has one.
     for &(m, mat) in &p.terrain {
-        commands.spawn((Mesh3d(mesh_handles[m].clone()), MeshMaterial3d(mat_handles[mat].clone()), Transform::IDENTITY, Name::new("terrain")));
+        let mesh = Mesh3d(mesh_handles[m].clone());
+        match p.terrain_detail {
+            Some((detail, gain)) => {
+                let base = materials.get(&mat_handles[mat]).cloned().unwrap_or_default();
+                let tm = terrain_materials.add(TerrainMaterial {
+                    base,
+                    extension: TerrainDetail {
+                        params: Vec4::new(DETAIL_REPEAT_PER_METRE, gain.x, gain.y, gain.z),
+                        detail: Some(image_handles[detail].clone()),
+                    },
+                });
+                commands.spawn((mesh, MeshMaterial3d(tm), Transform::IDENTITY, Name::new("terrain")));
+            }
+            None => {
+                commands.spawn((mesh, MeshMaterial3d(mat_handles[mat].clone()), Transform::IDENTITY, Name::new("terrain")));
+            }
+        }
     }
 
     // Objects: one entity per placed mesh, one child per material part.

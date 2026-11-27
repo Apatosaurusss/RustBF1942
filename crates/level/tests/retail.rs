@@ -35,10 +35,10 @@ fn marshall_island_expands_into_mesh_instances() {
     assert!(level.terrain.is_some());
     assert_eq!(s.script_errors, 0);
     assert!(s.placed_objects > 1000, "{}", s.placed_objects);
-    // Everything but animated meshes is drawn, trees included.
+    // Everything is drawn: static meshes, animated meshes (bind pose) and trees.
     assert!(s.instances > 1700, "{}", s.instances);
     assert!(level.instances.iter().any(|i| i.mesh.ends_with(".tm")));
-    assert!(s.skipped_geometry.keys().all(|k| k == "AnimatedMesh"), "{:?}", s.skipped_geometry);
+    assert!(s.skipped_geometry.is_empty(), "{:?}", s.skipped_geometry);
     assert!(s.missing_templates.is_empty(), "{:?}", s.missing_templates);
     assert!(s.missing_meshes.is_empty(), "{:?}", s.missing_meshes);
     assert!(level.settings.sky_mesh.is_some());

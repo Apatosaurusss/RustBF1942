@@ -7,6 +7,7 @@
 
 pub mod prepare;
 mod scene;
+pub mod terrain;
 
 pub use prepare::{prepare, MaterialDesc, PrepareStats, Prepared};
 pub use scene::{sky_far, LevelPlugin, Placement, SkyDome};

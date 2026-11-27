@@ -70,6 +70,9 @@ pub struct Prepared {
     pub objects: Vec<PreparedObject>,
     /// Terrain tiles: mesh index and material index.
     pub terrain: Vec<(usize, usize)>,
+    /// The terrain's tiling detail texture (index into `images`) and per-channel gains
+    /// that keep the colour map's average colour when multiplying by it.
+    pub terrain_detail: Option<(usize, Vec3)>,
     /// Sky dome parts and the dome's radius in mesh units.
     pub sky: Option<(Vec<(usize, usize)>, f32)>,
     pub settings: LevelSettings,
@@ -174,6 +177,10 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
         out.world_size = t.world_size;
         out.water_level = Some(t.water_level);
         build_terrain(t, vfs, &mut out, &mut tex);
+        let detail = format!("{}.dds", respawn::path::normalize(&t.detail_tex_name));
+        if !t.detail_tex_name.is_empty() && vfs.exists(&detail) {
+            out.terrain_detail = Some((tex.add(detail, false), Vec3::ONE));
+        }
     }
 
     // ---- Decode every texture in parallel (the VFS is read serially, decoding is the cost).
@@ -197,6 +204,22 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
             *out.stats.missing_textures.entry(tex.paths[i].clone()).or_insert(0) += 1;
             to_bevy_image(&checker(), false)
         }));
+    }
+
+    // Detail gains: 1 / mean linear value per channel, so detail * gain averages to 1.
+    if let Some((i, gain)) = out.terrain_detail.as_mut() {
+        if let Some(data) = out.images[*i].data.as_ref() {
+            let w = out.images[*i].texture_descriptor.size.width as usize;
+            let h = out.images[*i].texture_descriptor.size.height as usize;
+            let lin = |b: u8| {
+                let c = f32::from(b) / 255.0;
+                if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            };
+            let n = (w * h).min(data.len() / 4).max(1);
+            let sum = data[..n * 4].chunks_exact(4).fold(Vec3::ZERO, |acc, p| acc + Vec3::new(lin(p[0]), lin(p[1]), lin(p[2])));
+            let mean = sum / n as f32;
+            *gain = Vec3::new(1.0 / mean.x.max(0.02), 1.0 / mean.y.max(0.02), 1.0 / mean.z.max(0.02));
+        }
     }
 
     out.stats.meshes = out.meshes.len();

@@ -461,7 +461,9 @@ impl Expander<'_> {
         if g.kind.eq_ignore_ascii_case("patchterrain") {
             return; // drawn from LoadedLevel::terrain
         }
-        let (folder, ext) = if g.kind.eq_ignore_ascii_case("standardmesh") {
+        // An AnimatedMesh is a StandardMesh file plus a skin (.skn) that deforms it
+        // (tank tracks, flags); unanimated, its bind pose is drawn.
+        let (folder, ext) = if g.kind.eq_ignore_ascii_case("standardmesh") || g.kind.eq_ignore_ascii_case("animatedmesh") {
             ("standardmesh", "sm")
         } else if g.kind.eq_ignore_ascii_case("treemesh") {
             ("treemesh", "tm")
