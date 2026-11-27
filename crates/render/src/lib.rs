@@ -9,4 +9,4 @@ pub mod prepare;
 mod scene;
 
 pub use prepare::{prepare, MaterialDesc, PrepareStats, Prepared};
-pub use scene::{sky_far, LevelPlugin, SkyDome};
+pub use scene::{sky_far, LevelPlugin, Placement, SkyDome};

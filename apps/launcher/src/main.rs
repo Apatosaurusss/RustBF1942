@@ -23,7 +23,8 @@ use respawn_sim::collision::CollisionWorld;
 
 mod combat;
 mod walk;
-use combat::{Combat, LOADOUT};
+use combat::{ArmoredObject, Combat, LOADOUT};
+use respawn_sim::health::{Armor, SoldierTarget};
 use respawn_sim::materials::MaterialTable;
 use respawn_sim::weapons::WeaponDef;
 use walk::{Walk, WalkPlugin};
@@ -63,6 +64,7 @@ struct Args {
     vehicles: bool,
     walk: bool,
     autofire: bool,
+    weapon: Option<String>,
     camera: Option<Vec3>,
     look: Option<(f32, f32)>,
     size: (u32, u32),
@@ -84,6 +86,8 @@ fn parse_args() -> Result<Args, String> {
             "--walk" => a.walk = true,
             // Testing aid: hold the trigger while walking (for scripted screenshots).
             "--autofire" => a.autofire = true,
+            // Testing aid: start with this weapon in hand (e.g. Bazooka).
+            "--weapon" => a.weapon = Some(value("--weapon")?),
             "--camera" => {
                 let v = value("--camera")?;
                 let p = respawn::world::parse_vec3(&v).ok_or(format!("bad --camera {v}"))?;
@@ -174,12 +178,52 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let settled = level.settle_vehicles(&vfs.borrow());
     let prepared = prepare(&vfs.borrow(), &level);
     let t_col = Instant::now();
     let collision = CollisionWorld::build(&vfs.borrow(), level.terrain.take(), &level.instances);
-    let weapons: Vec<WeaponDef> = {
+    let (weapons, armored, soldier_targets) = {
         let objects = level.templates["objecttemplate"].borrow();
-        LOADOUT.iter().filter_map(|w| WeaponDef::from_templates(&objects, w)).collect()
+        let weapons: Vec<WeaponDef> = LOADOUT.iter().filter_map(|w| WeaponDef::from_templates(&objects, w)).collect();
+        // Placed objects whose root template has armour (vehicles, destructible objects).
+        let mut armored: std::collections::HashMap<u32, (ArmoredObject, u32)> = std::collections::HashMap::new();
+        for inst in &level.instances {
+            let Some(t) = objects.get(&inst.root) else { continue };
+            let Some(armor) = Armor::from_template(t) else { continue };
+            let e = armored.entry(inst.placement).or_insert_with(|| {
+                (ArmoredObject { name: t.name.clone(), armor, position: Vec3::ZERO }, 0)
+            });
+            e.0.position += Vec3::from(inst.transform.translation);
+            e.1 += 1;
+        }
+        let armored: std::collections::HashMap<u32, ArmoredObject> = armored
+            .into_iter()
+            .map(|(p, (mut o, n))| {
+                o.position /= n.max(1) as f32;
+                (p, o)
+            })
+            .collect();
+        // Soldier targets at the game mode's soldier spawn points.
+        let soldiers: Vec<SoldierTarget> = level
+            .placed
+            .iter()
+            .filter(|o| objects.get(&o.template_name).is_some_and(|t| t.kind.eq_ignore_ascii_case("spawnpoint")))
+            .map(|o| {
+                let p = respawn_level::coords::position(o.position);
+                let ground = collision.ground_below(p.x, p.z, p.y + 3.0).unwrap_or(p.y);
+                SoldierTarget::new(Vec3::new(p.x, ground, p.z), o.rotation.x.to_radians(), o.team)
+            })
+            // Spawn points come in pairs (one per team) at the same spot: keep one.
+            .fold(Vec::<SoldierTarget>::new(), |mut acc, s| {
+                if !acc.iter().any(|o| o.position.distance(s.position) < 2.0) {
+                    acc.push(s);
+                }
+                acc
+            })
+            .into_iter()
+            .take(64)
+            .collect();
+        (weapons, armored, soldiers)
     };
     // The retail settings script `run`s a few damage files the game never shipped; the
     // game skips them too, so keep those warnings out of the launcher's output.
@@ -217,22 +261,41 @@ fn main() -> ExitCode {
         println!("  meshes that failed to parse: {:?}", p.bad_meshes);
     }
     println!(
-        "  collision: {} triangles from static objects, built in {:.2}s",
+        "  collision: {} triangles from static objects, built in {:.2}s; {settled} vehicles rested on the terrain",
         collision.tris.len(),
         t_col.elapsed().as_secs_f32()
     );
     println!(
-        "  combat: {} materials, {} damage cells, weapons {}",
+        "  combat: {} materials, {} damage cells, {} armoured objects, {} soldier targets, weapons {}",
         materials.materials.len(),
         materials.cells.len(),
+        armored.len(),
+        soldier_targets.len(),
         weapons.iter().map(|w| w.name.as_str()).collect::<Vec<_>>().join(", ")
     );
     if args.command == "info" {
+        if log::enabled(log::Level::Debug) {
+            // Refractor coordinates (z north), for --camera.
+            let mut list: Vec<(&u32, &ArmoredObject)> = armored.iter().collect();
+            list.sort_by_key(|(p, _)| **p);
+            for (p, o) in list {
+                println!("  armour #{p} {} {:.0} HP at {:.0}/{:.0}/{:.0}", o.name, o.armor.hit_points, o.position.x, o.position.y, -o.position.z);
+            }
+            for s in &soldier_targets {
+                println!("  soldier team {} at {:.0}/{:.0}/{:.0}", s.team, s.position.x, s.position.y, -s.position.z);
+            }
+        }
         return ExitCode::SUCCESS;
     }
     drop(level);
 
-    run_viewer(args, prepared, collision, Combat::new(materials, weapons))
+    let mut combat = Combat::new(materials, weapons, armored, soldier_targets);
+    if let Some(w) = &args.weapon {
+        if let Some(i) = combat.weapons.iter().position(|f| f.def.name.eq_ignore_ascii_case(w)) {
+            combat.select(i);
+        }
+    }
+    run_viewer(args, prepared, collision, combat)
 }
 
 #[derive(Resource)]

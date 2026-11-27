@@ -47,6 +47,8 @@ pub struct PreparedObject {
     pub transform: Transform,
     pub parts: Vec<(usize, usize)>,
     pub name: String,
+    /// Placement index of the placed object (shared by all parts of a vehicle).
+    pub placement: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +164,7 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
                 transform: Transform::from_matrix(Mat4::from(inst.transform)),
                 parts: parts.clone(),
                 name: inst.object.clone(),
+                placement: inst.placement,
             });
         }
     }

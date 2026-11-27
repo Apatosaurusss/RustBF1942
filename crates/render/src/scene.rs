@@ -14,6 +14,10 @@ impl Plugin for LevelPlugin {
     }
 }
 
+/// Placement index of a rendered level object (see `respawn_level::MeshInstance::placement`).
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placement(pub u32);
+
 /// The sky dome: kept centred on the camera.
 #[derive(Component)]
 pub struct SkyDome;
@@ -59,7 +63,7 @@ fn spawn_level(
 
     // Objects: one entity per placed mesh, one child per material part.
     for o in &p.objects {
-        commands.spawn((o.transform, Visibility::default(), Name::new(o.name.clone()))).with_children(|c| {
+        commands.spawn((o.transform, Visibility::default(), Name::new(o.name.clone()), Placement(o.placement))).with_children(|c| {
             for &(m, mat) in &o.parts {
                 c.spawn((Mesh3d(mesh_handles[m].clone()), MeshMaterial3d(mat_handles[mat].clone())));
             }

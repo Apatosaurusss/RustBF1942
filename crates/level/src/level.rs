@@ -215,6 +215,58 @@ impl LoadedLevel {
         Ok(LoadedLevel { name: level, dir, mode: opt.mode.clone(), terrain, instances, placed, settings, stats, templates })
     }
 
+    /// Rest spawned vehicles on the terrain.
+    ///
+    /// A spawner only gives a point; in the game the vehicle is dropped there and its
+    /// physics settles it. Until vehicles simulate, lift each spawned vehicle (all parts
+    /// together) so its lowest mesh point sits on the terrain. Vehicles are only lifted,
+    /// and by at most `MAX_LIFT`, so aircraft on carrier decks and boats stay where they are.
+    /// Returns how many vehicles moved.
+    pub fn settle_vehicles(&mut self, vfs: &Vfs) -> usize {
+        const MAX_LIFT: f32 = 4.0;
+        let Some(terrain) = &self.terrain else { return 0 };
+        let mut bounds: BTreeMap<String, Option<(Vec3, Vec3)>> = BTreeMap::new();
+        // placement -> (lowest point, sum of x/z, count)
+        let mut groups: BTreeMap<u32, (f32, Vec3, f32)> = BTreeMap::new();
+        for inst in self.instances.iter().filter(|i| i.root != i.object && i.mesh.ends_with(".sm")) {
+            let b = bounds.entry(inst.mesh.clone()).or_insert_with(|| {
+                respawn::model::sm::StandardMesh::load(vfs, &inst.mesh)
+                    .ok()
+                    .map(|m| (coords::position(m.bounds_min), coords::position(m.bounds_max)))
+            });
+            let Some((lo, hi)) = *b else { continue };
+            let lowest = (0..8)
+                .map(|i| {
+                    let c = Vec3::new(
+                        if i & 1 == 0 { lo.x } else { hi.x },
+                        if i & 2 == 0 { lo.y } else { hi.y },
+                        if i & 4 == 0 { lo.z } else { hi.z },
+                    );
+                    inst.transform.transform_point3(c).y
+                })
+                .fold(f32::INFINITY, f32::min);
+            let g = groups.entry(inst.placement).or_insert((f32::INFINITY, Vec3::ZERO, 0.0));
+            g.0 = g.0.min(lowest);
+            g.1 += Vec3::from(inst.transform.translation);
+            g.2 += 1.0;
+        }
+        let mut lifts: BTreeMap<u32, f32> = BTreeMap::new();
+        for (placement, (lowest, sum, n)) in groups {
+            let c = sum / n;
+            let ground = terrain.height_at(c.x, -c.z);
+            let lift = ground - lowest;
+            if lift > 0.01 && lift <= MAX_LIFT {
+                lifts.insert(placement, lift);
+            }
+        }
+        for inst in &mut self.instances {
+            if let Some(l) = lifts.get(&inst.placement) {
+                inst.transform.translation.y += l;
+            }
+        }
+        lifts.len()
+    }
+
     /// Where to put the camera first: the team-1 pre-spawn camera, else above the map centre.
     pub fn start_position(&self) -> Vec3 {
         if let Some(p) = self.settings.camera_start.values().next() {

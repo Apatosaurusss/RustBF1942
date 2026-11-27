@@ -13,7 +13,7 @@ use respawn_sim::clock::TickClock;
 use respawn_sim::collision::CollisionWorld;
 use respawn_sim::soldier::{Soldier, SoldierInput, Stance};
 
-use crate::combat::{draw_combat, Combat};
+use crate::combat::{draw_combat, spawn_soldier_models, sync_targets, Combat};
 
 /// Mouse sensitivity, radians per pixel.
 const LOOK_SENSITIVITY: f32 = 0.0022;
@@ -75,8 +75,8 @@ impl Plugin for WalkPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(StartWalking(self.start_walking))
             .insert_resource(AutoFire(self.autofire))
-            .add_systems(PostStartup, start_mode)
-            .add_systems(Update, (toggle_mode, walk_update, draw_combat).chain());
+            .add_systems(PostStartup, (start_mode, spawn_soldier_models))
+            .add_systems(Update, (toggle_mode, walk_update, sync_targets, draw_combat).chain());
     }
 }
 
@@ -152,7 +152,8 @@ fn walk_update(
 
     let walk = &mut *walk;
     // Look is applied every frame for responsiveness; movement runs on the tick.
-    if locked {
+    // Scripted tests (--autofire) keep the aim they started with.
+    if locked && !autofire.0 {
         walk.soldier.yaw = (walk.soldier.yaw + mouse.delta.x * LOOK_SENSITIVITY).rem_euclid(std::f32::consts::TAU);
         walk.soldier.pitch = (walk.soldier.pitch - mouse.delta.y * LOOK_SENSITIVITY).clamp(-1.5, 1.5);
     }
@@ -184,13 +185,20 @@ fn walk_update(
         ..default()
     };
 
+    if autofire.0 {
+        // Scripted tests: no player input reaches the soldier (the window may have focus).
+        input = SoldierInput { stance: walk.stance, ..default() };
+        walk.jump_latched = false;
+        walk.reload_latched = false;
+    }
     let ticks = walk.clock.advance(f64::from(time.delta_secs()));
     for _ in 0..ticks {
         input.jump = std::mem::take(&mut walk.jump_latched);
         walk.prev_eye = walk.soldier.eye();
         walk.soldier.tick(&input, &walk.world);
         let reload = std::mem::take(&mut walk.reload_latched);
-        combat.tick(fire, reload, walk.soldier.eye(), walk.soldier.view_rotation(), &walk.world);
+        let (eye, view) = (walk.soldier.eye(), walk.soldier.view_rotation());
+        combat.tick(fire, reload, eye, view, &mut walk.world);
     }
     // The tick may have refused a stance change (no head room): keep the toggle in sync.
     walk.stance = walk.soldier.stance;
