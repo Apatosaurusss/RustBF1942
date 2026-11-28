@@ -44,6 +44,10 @@ impl Subshader {
     pub fn transparent(&self) -> bool {
         self.flag("transparent")
     }
+    /// `textureFade true`: fades out near the camera (doorway/window stand-ins).
+    pub fn texture_fade(&self) -> bool {
+        self.flag("texturefade")
+    }
     pub fn two_sided(&self) -> bool {
         self.flag("twosided")
     }

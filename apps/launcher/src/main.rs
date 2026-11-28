@@ -254,6 +254,7 @@ fn main() -> ExitCode {
             println!("  {what}: {}", map.keys().take(12).cloned().collect::<Vec<_>>().join(", "));
         }
     }
+    println!("  vertex-lit objects {} ({} in baked shadow)", p.shaded.0, p.shaded.1);
     if !p.missing_textures.is_empty() {
         println!("  missing textures ({}): {}", p.missing_textures.len(), p.missing_textures.keys().take(12).cloned().collect::<Vec<_>>().join(", "));
     }
@@ -356,7 +357,8 @@ fn spawn_camera(mut commands: Commands, prepared: Res<Prepared>, launch: Res<Lau
         Transform { translation: start, rotation, ..default() },
         DistanceFog {
             color: Color::srgb(s.fog_color[0], s.fog_color[1], s.fog_color[2]),
-            falloff: FogFalloff::Linear { start: s.view_distance * 0.35, end: s.view_distance * 1.15 },
+            // Fog thickens from close in and is total at the view distance, like the original.
+            falloff: FogFalloff::Linear { start: s.view_distance * 0.1, end: s.view_distance },
             ..default()
         },
         FreeCamera { walk_speed: 25.0, run_speed: 120.0, friction: 20.0, sensitivity: 0.2, ..default() },

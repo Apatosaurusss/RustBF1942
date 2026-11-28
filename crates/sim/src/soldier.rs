@@ -66,6 +66,8 @@ pub const JUMP_SPEED: f32 = 6.0;
 pub const WALK_FACTOR: f32 = 1.0 / 3.0;
 /// Tuning: rate (1/s) at which ground velocity approaches the desired velocity.
 pub const GROUND_ACCEL: f32 = 12.0;
+/// Tuning: highest ledge a soldier walks up without jumping, metres.
+pub const STEP_HEIGHT: f32 = 0.5;
 /// Tuning: how far below the feet the ground is still "under" the soldier (snaps down slopes).
 pub const GROUND_SNAP: f32 = 0.35;
 /// Tuning: sink below the water surface before swimming (eye stays above water).
@@ -195,7 +197,54 @@ impl Soldier {
             self.fall_speed = self.fall_speed.max(-self.velocity.y);
         }
 
+        let before = self.clone();
         self.integrate(world, dt);
+        self.try_step_up(&before, world, dt);
+    }
+
+    /// Walking into a low ledge (a bunker sill, a kerb, a stair): if the ground move was
+    /// mostly blocked, retry it from up to [`STEP_HEIGHT`] higher and settle back down.
+    /// Retail has no step constant (its contact friction carries soldiers up); this is a
+    /// Respawn tuning so doorways and stairs can be walked through.
+    fn try_step_up(&mut self, before: &Soldier, world: &CollisionWorld, dt: f32) {
+        if !before.on_ground || before.swimming {
+            return;
+        }
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let wanted = flat(before.velocity) * dt;
+        let got = flat(self.position - before.position);
+        if wanted.length() < 0.01 || got.length() > wanted.length() * 0.6 {
+            return;
+        }
+        let mut lifted = before.clone();
+        lifted.position.y += STEP_HEIGHT;
+        // Head room at the raised height.
+        let mut contacts = Vec::new();
+        let top = *lifted.stance.body_spheres().last().unwrap_or(&0.3);
+        world.push_sphere(lifted.position + Vec3::Y * top, BODY_RADIUS * 0.9, &mut contacts);
+        if contacts.iter().any(|c| c.normal.y < -0.2) {
+            return;
+        }
+        lifted.velocity.y = 0.0;
+        lifted.integrate(world, dt);
+        // Settle on the highest ground under the body: its centre and its leading edge
+        // (which is over the step first).
+        let dir = wanted.normalize_or_zero();
+        let probe_y = lifted.position.y + 0.05;
+        let ground = [lifted.position, lifted.position + dir * BODY_RADIUS]
+            .iter()
+            .filter_map(|p| world.ground_below(p.x, p.z, probe_y))
+            .fold(None, |m: Option<f32>, g| Some(m.map_or(g, |m| m.max(g))));
+        let Some(ground) = ground else { return };
+        if lifted.position.y - ground > STEP_HEIGHT + 0.05 {
+            return;
+        }
+        lifted.position.y = ground;
+        lifted.on_ground = true;
+        lifted.velocity.y = 0.0;
+        if flat(lifted.position - before.position).length() > got.length() + 0.02 {
+            *self = lifted;
+        }
     }
 
     /// Move by velocity * dt in sub-steps no longer than a third of the body radius,
@@ -341,6 +390,34 @@ mod tests {
         run(&mut s, &w, SoldierInput::default(), 90);
         assert!(s.on_ground);
         assert!((s.position - p0).length() < 0.02, "moved {}", (s.position - p0).length());
+    }
+
+    #[test]
+    fn walks_up_a_low_step_but_not_a_wall() {
+        let mut w = flat();
+        let box_at = |w: &mut CollisionWorld, z0: f32, h: f32| {
+            // A block from z0 northwards (-z), h high, wide in x: front face and top.
+            let fl = crate::collision::WALK | crate::collision::BULLET;
+            let o = crate::collision::NO_OBJECT;
+            let (a, b, c, d) = (Vec3::new(-10.0, 0.0, z0), Vec3::new(10.0, 0.0, z0), Vec3::new(10.0, h, z0), Vec3::new(-10.0, h, z0));
+            w.push_tri(Tri { a, b, c, material: 2, flags: fl, object: o });
+            w.push_tri(Tri { a, b: c, c: d, material: 2, flags: fl, object: o });
+            let (e, f) = (Vec3::new(10.0, h, z0 - 20.0), Vec3::new(-10.0, h, z0 - 20.0));
+            w.push_tri(Tri { a: d, b: c, c: e, material: 2, flags: fl, object: o });
+            w.push_tri(Tri { a: d, b: e, c: f, material: 2, flags: fl, object: o });
+        };
+        box_at(&mut w, -3.0, 0.35);
+        let mut s = Soldier::spawn(Vec3::ZERO, 0.0);
+        run(&mut s, &w, SoldierInput::default(), 5);
+        run(&mut s, &w, SoldierInput { forward: 1.0, ..Default::default() }, 60);
+        assert!(s.position.z < -5.0 && (s.position.y - 0.35).abs() < 0.05, "step: {}", s.position);
+
+        let mut w2 = flat();
+        box_at(&mut w2, -3.0, 1.2);
+        let mut s = Soldier::spawn(Vec3::ZERO, 0.0);
+        run(&mut s, &w2, SoldierInput::default(), 5);
+        run(&mut s, &w2, SoldierInput { forward: 1.0, ..Default::default() }, 60);
+        assert!(s.position.z > -3.0 && s.position.y < 0.1, "wall: {}", s.position);
     }
 
     #[test]

@@ -85,23 +85,84 @@ impl Skin {
             .find(|v| close(v.position.x, position.x) && close(v.position.y, position.y) && close(v.position.z, position.z))
     }
 
-    /// `position` deformed with bones placed at `bones` (translations, bone space = mesh
-    /// axes): the weighted sum of `bone + offset`. Positions without a skin vertex, or
-    /// whose bones are missing, stay where they are.
-    pub fn deform(&self, position: Vec3, bones: &[Vec3]) -> Vec3 {
+    /// `position` deformed with posed bones (translations, bone space = mesh axes): the
+    /// weighted sum of `bone + offset`. A bone that is `None` (not posed) keeps its share
+    /// of the vertex at the bind position. Positions without a skin vertex stay put.
+    pub fn deform(&self, position: Vec3, bones: &[Option<Vec3>]) -> Vec3 {
         let Some(v) = self.find(position) else { return position };
         let (mut out, mut total) = (Vec3::default(), 0.0f32);
         for inf in &v.influences {
-            let Some(b) = bones.get(inf.bone as usize) else { return position };
-            out.x += inf.weight * (b.x + inf.offset.x);
-            out.y += inf.weight * (b.y + inf.offset.y);
-            out.z += inf.weight * (b.z + inf.offset.z);
+            let p = match bones.get(inf.bone as usize).copied().flatten() {
+                Some(b) => Vec3 { x: b.x + inf.offset.x, y: b.y + inf.offset.y, z: b.z + inf.offset.z },
+                None => position,
+            };
+            out.x += inf.weight * p.x;
+            out.y += inf.weight * p.y;
+            out.z += inf.weight * p.z;
             total += inf.weight;
         }
         if total <= 1e-6 {
             return position;
         }
         Vec3 { x: out.x / total, y: out.y / total, z: out.z / total }
+    }
+}
+
+/// A skeleton (`.ske`): bones with a parent and a 3x4 row-major matrix.
+#[derive(Clone, Debug, Default)]
+pub struct Skeleton {
+    pub bones: Vec<SkeletonBone>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkeletonBone {
+    pub name: String,
+    /// Parent bone index, -1 for none.
+    pub parent: i16,
+    /// Row-major 3x4: rotation in the first three columns, translation in the fourth.
+    pub matrix: [f32; 12],
+}
+
+impl SkeletonBone {
+    pub fn translation(&self) -> Vec3 {
+        Vec3 { x: self.matrix[3], y: self.matrix[7], z: self.matrix[11] }
+    }
+}
+
+impl Skeleton {
+    pub fn parse(b: &[u8]) -> Result<Skeleton, String> {
+        let u32_at = |p: usize| b.get(p..p + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+        if u32_at(0).ok_or("truncated header")? != 1 {
+            return Err("unsupported skeleton version".into());
+        }
+        let n = u32_at(4).ok_or("truncated header")? as usize;
+        if n > 4096 {
+            return Err(format!("implausible bone count {n}"));
+        }
+        let mut p = 8;
+        let mut bones = Vec::with_capacity(n);
+        for i in 0..n {
+            let len = b
+                .get(p..p + 2)
+                .map(|s| u16::from_le_bytes([s[0], s[1]]))
+                .ok_or_else(|| format!("truncated bone {i}"))? as usize;
+            let name = b.get(p + 2..p + 2 + len).ok_or_else(|| format!("truncated bone {i}"))?;
+            let name = crate::latin1_decode(name.split(|c| *c == 0).next().unwrap_or_default());
+            p += 2 + len;
+            let parent = b.get(p..p + 2).map(|s| i16::from_le_bytes([s[0], s[1]])).ok_or("truncated bone")?;
+            p += 2;
+            let mut matrix = [0.0f32; 12];
+            for (k, m) in matrix.iter_mut().enumerate() {
+                *m = f32_at(b, p + 4 * k).ok_or("truncated bone matrix")?;
+            }
+            p += 48;
+            bones.push(SkeletonBone { name, parent, matrix });
+        }
+        Ok(Skeleton { bones })
+    }
+
+    pub fn load(vfs: &Vfs, path: &str) -> Result<Skeleton, String> {
+        Skeleton::parse(&vfs.read(path).ok_or("file not found")?)
     }
 }
 
@@ -130,13 +191,14 @@ mod tests {
         let s = Skin::parse(&skin_bytes()).unwrap();
         assert_eq!(s.vertices.len(), 1);
         let p = s.vertices[0].position;
-        let bones = [Vec3::default(), Vec3 { x: -1.0, y: -0.03, z: 1.2 }];
+        let bones = [None, Some(Vec3 { x: -1.0, y: -0.03, z: 1.2 })];
         let d = s.deform(p, &bones);
         assert!((d.x + 1.245).abs() < 1e-4 && (d.y + 0.244).abs() < 1e-4 && (d.z - 1.473).abs() < 1e-4, "{d:?}");
-        // Unknown positions and missing bones leave the vertex alone.
+        // Unknown positions and unposed or missing bones leave the vertex alone.
         let q = Vec3 { x: 5.0, y: 5.0, z: 5.0 };
         assert_eq!(s.deform(q, &bones), q);
         assert_eq!(s.deform(p, &bones[..1]), p);
+        assert_eq!(s.deform(p, &[None, None]), p);
         assert!(Skin::parse(&[1, 0, 0, 0]).is_err());
     }
 }

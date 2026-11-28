@@ -54,14 +54,14 @@ pub struct MeshInstance {
 pub struct SkinRef {
     /// VFS path of the `.skn` file.
     pub path: String,
-    /// Bone translations in mesh space (Refractor axes), in bone order.
-    pub bones: Vec<[f32; 3]>,
+    /// Posed bone translations in mesh space (Refractor axes), in skeleton bone order;
+    /// `None` for bones no `useAsBone` child drives (they stay at their bind pose).
+    pub bones: Vec<Option<[f32; 3]>>,
 }
 
-/// Bone positions of an AnimatedBundle: each child marked `useAsBone <offset>` is the
-/// next bone, placed at the child's `setPosition` plus that offset (Refractor axes).
-pub fn skin_bones(t: &ObjectTemplate) -> Vec<[f32; 3]> {
-    let mut bones = Vec::new();
+/// The children of an AnimatedBundle that drive bones: (child position, useAsBone offset).
+fn bone_children(t: &ObjectTemplate) -> Vec<([f32; 3], [f32; 3])> {
+    let mut out = Vec::new();
     let mut last = [0.0f32; 3];
     for p in &t.properties {
         let v = p.args.first().and_then(|a| parse_vec3(a));
@@ -74,12 +74,32 @@ pub fn skin_bones(t: &ObjectTemplate) -> Vec<[f32; 3]> {
             }
             "useasbone" => {
                 let o = v.unwrap_or_default();
-                bones.push([last[0] + o.x, last[1] + o.y, last[2] + o.z]);
+                out.push((last, [o.x, o.y, o.z]));
             }
             _ => {}
         }
     }
-    bones
+    out
+}
+
+/// Pose an AnimatedBundle's skeleton for a vehicle at rest: every bone at its skeleton
+/// translation, which is the centre of the road wheel it follows. That puts the track's
+/// bottom run along the bottoms of the wheels (Sherman, Panzer IV, Tiger); the skin's
+/// bind pose sits higher. `useAsBone` offsets belong to the moving suspension and are
+/// not applied at rest [inferred]. Without a skeleton, the `useAsBone` children's
+/// positions are used as the bones, in order.
+pub fn skin_bones(t: &ObjectTemplate, skeleton: Option<&respawn::model::skin::Skeleton>) -> Vec<Option<[f32; 3]>> {
+    match skeleton {
+        Some(skel) => skel
+            .bones
+            .iter()
+            .map(|b| {
+                let r = b.translation();
+                Some([r.x, r.y, r.z])
+            })
+            .collect(),
+        None => bone_children(t).iter().map(|(p, _)| Some(*p)).collect(),
+    }
 }
 
 /// Rendering settings a level's scripts set. Colours are linear 0..1 as written.
@@ -98,6 +118,11 @@ pub struct LevelSettings {
     pub sky_mesh: Option<String>,
     /// `game.setBeforeSpawnCameraPosition`, right-handed, per team.
     pub camera_start: BTreeMap<i32, Vec3>,
+    /// `Terrain.ShadowAmbient`, 0..255 per channel: light left in baked terrain shadow.
+    pub shadow_ambient: [f32; 3],
+    /// `renderer.globalAmbientColor`: ambient added on top of `ambient_color` for
+    /// vertex-lit objects.
+    pub global_ambient: [f32; 3],
 }
 
 impl Default for LevelSettings {
@@ -111,6 +136,8 @@ impl Default for LevelSettings {
             texture_alternative_path: None,
             sky_mesh: None,
             camera_start: BTreeMap::new(),
+            shadow_ambient: [70.0; 3],
+            global_ambient: [0.0; 3],
         }
     }
 }
@@ -286,8 +313,8 @@ impl LoadedLevel {
                 if let (Ok(sm), Ok(skin)) =
                     (respawn::model::sm::StandardMesh::load(vfs, &inst.mesh), respawn::model::skin::Skin::load(vfs, &sr.path))
                 {
-                    let bones: Vec<respawn::world::Vec3> =
-                        sr.bones.iter().map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] }).collect();
+                    let bones: Vec<Option<respawn::world::Vec3>> =
+                        sr.bones.iter().map(|b| b.map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] })).collect();
                     for m in sm.lods.iter().take(1).flat_map(|l| &l.materials) {
                         for v in &m.vertices {
                             let p = coords::position(skin.deform(v.position, &bones));
@@ -360,6 +387,18 @@ fn bind_settings(con: &mut ConInterpreter, settings: &Rc<RefCell<LevelSettings>>
     con.register_command("renderer.ambientcolor", move |a, _| {
         if let Some(c) = rgb(a) {
             s.borrow_mut().ambient_color = c;
+        }
+    });
+    let s = settings.clone();
+    con.register_command("renderer.globalambientcolor", move |a, _| {
+        if let Some(c) = rgb(a) {
+            s.borrow_mut().global_ambient = c;
+        }
+    });
+    let s = settings.clone();
+    con.register_command("terrain.shadowambient", move |a, _| {
+        if let Some(c) = rgb(a) {
+            s.borrow_mut().shadow_ambient = c;
         }
     });
     let s = settings.clone();
@@ -495,9 +534,13 @@ impl Expander<'_> {
                 let skin = self.geoms.get(g).and_then(|gt| gt.find("setskin")).and_then(|p| p.args.first()).map(|path| {
                     let path = path::normalize(path);
                     let path = if path.ends_with(".skn") { path } else { format!("{path}.skn") };
-                    SkinRef { path, bones: skin_bones(t) }
+                    let skeleton = t
+                        .find("createskeleton")
+                        .and_then(|p| p.args.first())
+                        .and_then(|s| respawn::model::skin::Skeleton::load(self.vfs, &path::normalize(s)).ok());
+                    SkinRef { path, bones: skin_bones(t, skeleton.as_ref()) }
                 });
-                if let Some(skin) = skin.filter(|s| !s.bones.is_empty()) {
+                if let Some(skin) = skin.filter(|s| s.bones.iter().any(Option::is_some)) {
                     self.out[before].skin = Some(skin);
                 }
             }

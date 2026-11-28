@@ -26,6 +26,8 @@ pub struct MaterialDesc {
     pub unlit: bool,
     pub fog: bool,
     pub roughness: f32,
+    /// Lit as if facing the sun (tree leaf cards: their normals don't describe a surface).
+    pub flat_light: bool,
 }
 
 impl Default for MaterialDesc {
@@ -38,6 +40,7 @@ impl Default for MaterialDesc {
             unlit: false,
             fog: true,
             roughness: 0.9,
+            flat_light: false,
         }
     }
 }
@@ -50,6 +53,12 @@ pub struct PreparedObject {
     pub name: String,
     /// Placement index of the placed object (shared by all parts of a vehicle).
     pub placement: u32,
+    /// Baked object lightmap (index into `images`), if the level has one for this object.
+    pub lightmap: Option<usize>,
+    /// How much sun reaches the object (0..1), from the level's terrain shadow mask.
+    pub sun: f32,
+    /// A vehicle (can move): shaded at run time from [`Prepared::shadow`] instead.
+    pub dynamic: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -59,6 +68,8 @@ pub struct PrepareStats {
     pub materials: usize,
     pub missing_textures: BTreeMap<String, usize>,
     pub bad_meshes: BTreeMap<String, String>,
+    /// Static objects drawn with vertex lighting, and how many sit in baked shadow.
+    pub shaded: (usize, usize),
     pub seconds: f32,
 }
 
@@ -79,6 +90,8 @@ pub struct Prepared {
     pub settings: LevelSettings,
     pub world_size: f32,
     pub water_level: Option<f32>,
+    /// The level's terrain shadow mask, if it has one.
+    pub shadow: Option<respawn::shadowbits::ShadowBits>,
     pub start: Vec3,
     pub name: String,
     pub stats: PrepareStats,
@@ -151,8 +164,8 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
                 if let Some(sr) = skin_ref {
                     let skin = skins.entry(sr.path.clone()).or_insert_with(|| Skin::load(vfs, &sr.path).ok());
                     if let Some(skin) = skin {
-                        let bones: Vec<respawn::world::Vec3> =
-                            sr.bones.iter().map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] }).collect();
+                        let bones: Vec<Option<respawn::world::Vec3>> =
+                            sr.bones.iter().map(|b| b.map(|b| respawn::world::Vec3 { x: b[0], y: b[1], z: b[2] })).collect();
                         for lod in &mut sm.lods {
                             for m in &mut lod.materials {
                                 for v in &mut m.vertices {
@@ -181,6 +194,13 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
             out.sky = Some((parts.clone(), sky_radius));
         }
     }
+    let shadow = level.terrain.as_ref().and_then(|t| respawn::shadowbits::ShadowBits::load(vfs, t));
+    // Horizontal direction toward the sun, Refractor axes (z north).
+    let sun = level.settings.sun_direction;
+    let sun_flat = {
+        let l = (sun.x * sun.x + sun.z * sun.z).sqrt().max(1e-3);
+        (sun.x / l, -sun.z / l)
+    };
     for inst in &level.instances {
         if let Some(Some(parts)) = mesh_parts.get(&key_of(&inst.mesh, inst.skin.as_ref())) {
             if parts.is_empty() {
@@ -191,9 +211,30 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
                 parts: parts.clone(),
                 name: inst.object.clone(),
                 placement: inst.placement,
+                lightmap: object_lightmap(vfs, level, inst).map(|p| tex.add(p, true)),
+                sun: match &shadow {
+                    Some(s) if inst.root == inst.object => {
+                        // The mask includes each object's own baked shadow, which falls
+                        // away from the sun. Sample the ground on the sun side instead:
+                        // shade there comes from something else (a building, a hill, a
+                        // bigger tree). Several distances blend partial shade.
+                        let p = inst.transform.translation;
+                        let (x, z) = (p.x, -p.z);
+                        let lit = [3.0f32, 4.5, 6.0, 8.0]
+                            .iter()
+                            .filter(|d| !s.in_shadow(x + sun_flat.0 * **d, z + sun_flat.1 * **d))
+                            .count() as f32
+                            / 4.0;
+                        lit
+                    }
+                    _ => 1.0,
+                },
+                dynamic: inst.root != inst.object,
             });
         }
     }
+
+    out.shadow = shadow;
 
     // ---- Terrain
     if let Some(t) = &level.terrain {
@@ -211,13 +252,26 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
     let mut images: Vec<Option<Image>> = (0..raw.len()).map(|_| None).collect();
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).max(1);
     let chunk = raw.len().div_ceil(threads).max(1);
+    let lm_palette = vfs
+        .read(&format!("{}/objectlightmaps/palette.pal", level.dir))
+        .and_then(|b| rimage::parse_riff_pal(&b));
+    let lm_palette = lm_palette.as_deref();
     std::thread::scope(|s| {
         for ((raw, imgs), (paths, clamp)) in
             raw.chunks(chunk).zip(images.chunks_mut(chunk)).zip(tex.paths.chunks(chunk).zip(tex.clamp.chunks(chunk)))
         {
             s.spawn(move || {
                 for (((r, img), p), c) in raw.iter().zip(imgs.iter_mut()).zip(paths).zip(clamp) {
-                    *img = r.as_ref().and_then(|b| decode(p, b)).map(|i| to_bevy_image(&i, *c));
+                    *img = r
+                        .as_ref()
+                        .and_then(|b| decode(p, b))
+                        .map(|mut i| {
+                            if let Some(pal) = lm_palette.filter(|_| p.contains("/objectlightmaps/")) {
+                                rimage::remap_by_red(&mut i, pal);
+                            }
+                            i
+                        })
+                        .map(|i| to_bevy_image(&i, *c));
                 }
             });
         }
@@ -245,6 +299,15 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
         }
     }
 
+    for o in &out.objects {
+        if o.dynamic || o.lightmap.is_some() {
+            continue;
+        }
+        out.stats.shaded.0 += 1;
+        if o.sun < 1.0 {
+            out.stats.shaded.1 += 1;
+        }
+    }
     out.stats.meshes = out.meshes.len();
     out.stats.textures = out.images.len();
     out.stats.materials = out.materials.len();
@@ -339,6 +402,12 @@ fn convert_mesh(
     let Some(lod) = sm.lods.iter().find(|l| !l.is_empty()) else { return Vec::new() };
     let mut parts = Vec::new();
     for m in &lod.materials {
+        // `textureFade` surfaces (dark quads over doorways and windows) fade out as the
+        // camera approaches; they only stand in for interiors at a distance. Until faded
+        // drawing exists, leave them out rather than draw a solid wall.
+        if rs.get(&m.name).is_some_and(|s| s.texture_fade()) {
+            continue;
+        }
         let tris = m.triangles();
         if m.vertices.is_empty() || tris.is_empty() {
             continue;
@@ -348,11 +417,16 @@ fn convert_mesh(
         let nrm: Vec<[f32; 3]> = m.vertices.iter().map(|v| [v.normal.x, v.normal.y, -v.normal.z]).collect();
         let uv: Vec<[f32; 2]> = m.vertices.iter().map(|v| v.uv0).collect();
         let idx: Vec<u32> = tris.iter().flat_map(|t| [u32::from(t[0]), u32::from(t[2]), u32::from(t[1])]).collect();
-        let mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nrm)
             .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
             .with_inserted_indices(Indices::U32(idx));
+        // Format 0x2411 carries a second UV set: the object lightmap's coordinates.
+        if m.has_uv1() {
+            let uv1: Vec<[f32; 2]> = m.vertices.iter().map(|v| v.uv1).collect();
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv1);
+        }
         out.meshes.push(mesh);
         let mesh_i = out.meshes.len() - 1;
 
@@ -444,6 +518,7 @@ fn convert_tree(
             None => *out.stats.missing_textures.entry(part.texture.to_ascii_lowercase()).or_insert(0) += 1,
         }
         if leaves {
+            desc.flat_light = true;
             desc.alpha = AlphaMode::Mask(0.5);
             desc.double_sided = true;
         }
@@ -457,23 +532,33 @@ fn convert_tree(
     parts
 }
 
-/// Terrain as one mesh per colour-map tile (`<texBaseName>XXxZZ.dds`, XX = column
-/// west to east, ZZ = row south to north; a tile's first image row is its south edge).
+/// The level's baked lightmap for one placed static mesh, if any:
+/// `<level>/objectlightmaps/<mesh>_<x>-<y>-<z>.tga`, with the placed object's
+/// Refractor position truncated to whole metres (e.g. `eu_church_m1_1080-34-1422.tga`).
+fn object_lightmap(vfs: &Vfs, level: &LoadedLevel, inst: &respawn_level::MeshInstance) -> Option<String> {
+    if inst.root != inst.object || !inst.mesh.ends_with(".sm") {
+        return None; // spawned vehicles move: no baked light
+    }
+    let stem = inst.mesh.rsplit('/').next()?.strip_suffix(".sm")?;
+    let p = level.placed.get(inst.placement as usize)?.position;
+    let path = format!("{}/objectlightmaps/{stem}_{}-{}-{}.tga", level.dir, p.x as i32, p.y as i32, p.z as i32);
+    vfs.exists(&path).then_some(path)
+}
+
+/// Terrain as one mesh per 256 m colour-map cell. Cell (a, b) (a west to east, b south
+/// to north) shows `<texBaseName>XXxZZ.dds` with XX = a - texOffsetX, ZZ = b - texOffsetY
+/// (a tile's first image row is its south edge). Cells without a tile (maps that only
+/// texture their playable area) show the level's tiling `terrainDefault.dds`.
 fn build_terrain(t: &Terrain, vfs: &Vfs, out: &mut Prepared, tex: &mut Textures) {
     let base = respawn::path::normalize(&t.tex_base_name);
-    // Tile sets can be sparse (Berlin ships only tx06x06..tx07x07 of an 8x8 grid),
-    // so size the grid from the highest tile index present: the next power of two.
-    let mut max_index = None;
-    for a in 0..32usize {
-        for b in 0..32usize {
-            if vfs.exists(&format!("{base}{a:02}x{b:02}.dds")) {
-                max_index = Some(max_index.unwrap_or(0).max(a).max(b));
-            }
-        }
-    }
-    let grid = max_index.map_or(1, |m| (m + 1).next_power_of_two());
     let ws = t.world_size;
-    let tile = ws / grid as f32;
+    let tile = respawn::world::COLOR_TILE_METRES;
+    let grid = ((ws / tile).ceil() as usize).max(1);
+    let default_tex = {
+        let dir = base.rsplit_once('/').map_or("", |(d, _)| d);
+        let p = format!("{dir}/terraindefault.dds");
+        vfs.exists(&p).then_some(p)
+    };
     let cell = ws / t.resolution as f32;
     let cells = ((tile / cell).round() as usize).max(1);
     let step = tile / cells as f32;
@@ -511,10 +596,15 @@ fn build_terrain(t: &Terrain, vfs: &Vfs, out: &mut Prepared, tex: &mut Textures)
                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv)
                 .with_inserted_indices(Indices::U32(idx));
             out.meshes.push(mesh);
-            let path = format!("{base}{a:02}x{b:02}.dds");
-            let texture = vfs.exists(&path).then(|| tex.add(path, true));
+            let (xx, zz) = (a as i32 - t.tex_offset.0, b as i32 - t.tex_offset.1);
+            let path = format!("{base}{xx:02}x{zz:02}.dds");
+            let texture = if xx >= 0 && zz >= 0 && vfs.exists(&path) {
+                Some(tex.add(path, true))
+            } else {
+                default_tex.clone().map(|p| tex.add(p, false))
+            };
             // The colour map has the lighting baked in, so terrain is drawn unlit.
-            // Tiles the map has no colour map for get a neutral ground colour.
+            // Cells with neither a tile nor a default texture get a neutral ground colour.
             let base_color = if texture.is_some() { [1.0; 3] } else { [0.42, 0.40, 0.34] };
             out.materials.push(MaterialDesc { texture, base_color, unlit: true, roughness: 1.0, ..default() });
             out.terrain.push((out.meshes.len() - 1, out.materials.len() - 1));

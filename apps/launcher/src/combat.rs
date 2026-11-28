@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use respawn_render::Placement;
+use respawn_render::{Placement, ShadowTinted, VertexLighting, VertexLitMaterial};
 use respawn_sim::collision::{CollisionWorld, HitKind, NO_OBJECT};
 use respawn_sim::damage::{direct_hit, DamageBreakdown};
 use respawn_sim::health::{Armor, ArmorEvent, Explosion, SoldierTarget, SOLDIER_MATERIAL};
@@ -319,32 +319,33 @@ impl Combat {
 #[derive(Component)]
 pub struct SoldierModel(pub usize);
 
-/// Spawn a simple model per soldier target: a team-coloured body and a head.
+/// Spawn a simple model per soldier target: a team-coloured body and a head, vertex-lit
+/// like the rest of the level, with its own materials so the shadow mask can darken it.
 pub fn spawn_soldier_models(
     mut commands: Commands,
     combat: Res<Combat>,
+    lighting: Res<VertexLighting>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<VertexLitMaterial>>,
 ) {
     let body = meshes.add(Capsule3d::new(0.22, 0.9));
     let head = meshes.add(Sphere::new(0.13));
-    let team_mat = |team: i32, mats: &mut Assets<StandardMaterial>| {
-        let c = match team {
-            1 => Color::srgb(0.55, 0.15, 0.12),
-            2 => Color::srgb(0.15, 0.25, 0.55),
-            _ => Color::srgb(0.4, 0.4, 0.4),
-        };
-        mats.add(StandardMaterial { base_color: c, perceptual_roughness: 0.9, ..default() })
+    let team_colour = |team: i32| match team {
+        1 => Color::srgb(0.55, 0.15, 0.12),
+        2 => Color::srgb(0.15, 0.25, 0.55),
+        _ => Color::srgb(0.4, 0.4, 0.4),
     };
-    let skin = materials.add(StandardMaterial { base_color: Color::srgb(0.8, 0.65, 0.5), ..default() });
+    let skin_colour = Color::srgb(0.8, 0.65, 0.5);
     respawn::log_debug!("spawning {} soldier target models", combat.soldiers.len());
     for (i, s) in combat.soldiers.iter().enumerate() {
-        let mat = team_mat(s.team, &mut materials);
+        let mat = materials.add(lighting.material(StandardMaterial { base_color: team_colour(s.team), ..default() }, 1.0));
+        let skin = materials.add(lighting.material(StandardMaterial { base_color: skin_colour, ..default() }, 1.0));
+        let tint = ShadowTinted::new(vec![mat.clone(), skin.clone()]);
         commands
-            .spawn((Transform::from_translation(s.position).with_rotation(Quat::from_rotation_y(-s.yaw)), Visibility::default(), SoldierModel(i)))
+            .spawn((Transform::from_translation(s.position).with_rotation(Quat::from_rotation_y(-s.yaw)), Visibility::default(), SoldierModel(i), tint))
             .with_children(|c| {
                 c.spawn((Mesh3d(body.clone()), MeshMaterial3d(mat), Transform::from_xyz(0.0, 0.89, 0.0)));
-                c.spawn((Mesh3d(head.clone()), MeshMaterial3d(skin.clone()), Transform::from_xyz(0.0, 1.62, 0.0)));
+                c.spawn((Mesh3d(head.clone()), MeshMaterial3d(skin), Transform::from_xyz(0.0, 1.62, 0.0)));
             });
     }
 }

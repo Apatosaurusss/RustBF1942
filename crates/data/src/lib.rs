@@ -9,6 +9,7 @@ pub mod image;
 pub mod model;
 pub mod path;
 pub mod script;
+pub mod shadowbits;
 pub mod vfs;
 pub mod world;
 

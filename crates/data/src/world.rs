@@ -149,6 +149,11 @@ impl World {
     }
 }
 
+/// World size of one terrain colour-map tile (`<texBaseName>XXxZZ.dds`), in metres.
+/// Fixed in BF1942: 2048 m maps use up to 8x8 tiles, 1024 m maps 4x4, and maps that
+/// only texture their playable middle ship fewer tiles plus a `texOffset`.
+pub const COLOR_TILE_METRES: f32 = 256.0;
+
 /// BF1942 heightfield terrain (GeometryTemplate of type patchTerrain).
 #[derive(Clone, Debug, Default)]
 pub struct Terrain {
@@ -162,6 +167,9 @@ pub struct Terrain {
     pub heightmap_file: String,
     pub material_map_file: String,
     pub tex_base_name: String,
+    /// `texOffsetX` / `texOffsetY`: colour-map tile `XXxZZ` covers tile cell
+    /// (XX + offset x, ZZ + offset z) of the world (see `COLOR_TILE_METRES`).
+    pub tex_offset: (i32, i32),
     pub detail_tex_name: String,
     /// Row-major, row = z, column = x.
     pub heights: Vec<u16>,
@@ -201,6 +209,7 @@ impl Terrain {
             y_scale: f("yscale", 1.0),
             water_level: f("waterlevel", 0.0),
             sea_floor_level: f("seafloorlevel", 0.0),
+            tex_offset: (f("texoffsetx", 0.0) as i32, f("texoffsety", 0.0) as i32),
             ..Default::default()
         };
 

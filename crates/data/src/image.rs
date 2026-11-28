@@ -175,42 +175,77 @@ pub fn decode_tga(d: &[u8]) -> Option<Image> {
     if d.len() < 18 {
         return None;
     }
-    let (id_len, ty) = (d[0] as usize, d[2]);
+    let (id_len, has_map, ty) = (d[0] as usize, d[1] != 0, d[2]);
+    let map_first = d[3] as usize | (d[4] as usize) << 8;
+    let map_len = d[5] as usize | (d[6] as usize) << 8;
+    let map_bits = d[7] as usize;
     let w = d[12] as i32 | (d[13] as i32) << 8;
     let h = d[14] as i32 | (d[15] as i32) << 8;
-    let (bpp, desc) = (d[16], d[17]);
-    if (ty != 2 && ty != 10) || (bpp != 24 && bpp != 32) || w <= 0 || h <= 0 {
+    let (bpp, desc) = (d[16] as usize, d[17]);
+    // 1/9: colour-mapped (BF1942 object lightmaps), 2/10: true colour, 3/11: grey.
+    let (mapped, grey, rle) = match ty {
+        1 => (true, false, false),
+        9 => (true, false, true),
+        2 => (false, false, false),
+        10 => (false, false, true),
+        3 => (false, true, false),
+        11 => (false, true, true),
+        _ => return None,
+    };
+    let ok_depth = if mapped { bpp == 8 && has_map } else if grey { bpp == 8 } else { bpp == 24 || bpp == 32 };
+    if !ok_depth || w <= 0 || h <= 0 {
         return None;
     }
-    let colormap = if d[1] != 0 { (d[5] as usize | (d[6] as usize) << 8) * ((d[7] as usize + 7) / 8) } else { 0 };
-    let mut p = 18 + id_len + colormap;
-    let bytes = (bpp / 8) as usize;
+    let entry = map_bits.div_ceil(8);
+    let map_start = 18 + id_len;
+    let map_bytes = if has_map { map_len * entry } else { 0 };
+    let palette = d.get(map_start..map_start + map_bytes)?;
+    let bytes = bpp / 8;
+    // RGBA of one stored pixel.
+    let colour = |s: &[u8]| -> Option<[u8; 4]> {
+        if mapped {
+            let i = (s[0] as usize).checked_sub(map_first)?;
+            let e = palette.get(i * entry..i * entry + entry)?;
+            Some(match entry {
+                2 => {
+                    let v = u16::from_le_bytes([e[0], e[1]]);
+                    let c = |x: u16| ((x & 31) * 255 / 31) as u8;
+                    [c(v >> 10), c(v >> 5), c(v), 255]
+                }
+                3 => [e[2], e[1], e[0], 255],
+                4 => [e[2], e[1], e[0], e[3]],
+                _ => return None,
+            })
+        } else if grey {
+            Some([s[0], s[0], s[0], 255])
+        } else {
+            Some([s[2], s[1], s[0], if bytes == 4 { s[3] } else { 255 }])
+        }
+    };
+    let mut p = map_start + map_bytes;
     let mut img = Image::new(w, h);
     let top_down = desc & 0x20 != 0;
     let n = w as usize * h as usize;
     let mut i = 0usize;
-    let put = |img: &mut Image, s: &[u8], i: &mut usize| {
+    let put = |img: &mut Image, c: [u8; 4], i: &mut usize| {
         let (x, y) = ((*i % w as usize) as i32, (*i / w as usize) as i32);
         let y = if top_down { y } else { h - 1 - y };
-        img.at_mut(x, y).copy_from_slice(&[s[2], s[1], s[0], if bytes == 4 { s[3] } else { 255 }]);
+        img.at_mut(x, y).copy_from_slice(&c);
         *i += 1;
     };
     while i < n {
-        if ty == 2 {
-            let s = d.get(p..p + bytes)?;
-            put(&mut img, s, &mut i);
+        if !rle {
+            let c = colour(d.get(p..p + bytes)?)?;
+            put(&mut img, c, &mut i);
             p += bytes;
         } else {
             let hdr = *d.get(p)?;
             p += 1;
             let count = (hdr & 127) as usize + 1;
             if hdr & 128 != 0 {
-                let s = d.get(p..p + bytes)?;
-                for _ in 0..count {
-                    if i >= n {
-                        break;
-                    }
-                    put(&mut img, s, &mut i);
+                let c = colour(d.get(p..p + bytes)?)?;
+                for _ in 0..count.min(n - i) {
+                    put(&mut img, c, &mut i);
                 }
                 p += bytes;
             } else {
@@ -218,8 +253,8 @@ pub fn decode_tga(d: &[u8]) -> Option<Image> {
                     if i >= n {
                         break;
                     }
-                    let s = d.get(p..p + bytes)?;
-                    put(&mut img, s, &mut i);
+                    let c = colour(d.get(p..p + bytes)?)?;
+                    put(&mut img, c, &mut i);
                     p += bytes;
                 }
             }
@@ -257,6 +292,26 @@ pub fn encode_png(img: &Image) -> Vec<u8> {
     chunk(b"IDAT", &z);
     chunk(b"IEND", &[]);
     out
+}
+
+/// A RIFF palette (`.pal`, "PAL data" chunk): RGB of each entry.
+/// BF1942 object lightmaps store palette indices; `objectlightmaps/palette.pal` holds the colours.
+pub fn parse_riff_pal(d: &[u8]) -> Option<Vec<[u8; 3]>> {
+    if d.get(0..4)? != b"RIFF" || d.get(8..16)? != b"PAL data" {
+        return None;
+    }
+    let n = u16::from_le_bytes([*d.get(22)?, *d.get(23)?]) as usize;
+    let e = d.get(24..24 + 4 * n)?;
+    Some(e.chunks_exact(4).map(|c| [c[0], c[1], c[2]]).collect())
+}
+
+/// Replace each pixel by `palette[red]` (for index images decoded with a grey ramp).
+pub fn remap_by_red(img: &mut Image, palette: &[[u8; 3]]) {
+    for p in img.rgba.chunks_exact_mut(4) {
+        if let Some(c) = palette.get(p[0] as usize) {
+            p[..3].copy_from_slice(c);
+        }
+    }
 }
 
 pub fn write_png(img: &Image, file: &Path) -> bool {

@@ -1,11 +1,14 @@
 //! Spawning a [`Prepared`] level into the Bevy world.
 
-use bevy::light::{light_consts, CascadeShadowConfigBuilder, NotShadowCaster};
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::prepare::Prepared;
+use std::collections::HashMap;
+
 use crate::terrain::{
-    TerrainDetail, TerrainMaterial, DETAIL_FADE_DISTANCE, DETAIL_REPEAT_PER_METRE, DETAIL_SECOND_SCALE, DETAIL_STRENGTH,
+    Lightmapped, LightmappedMaterial, TerrainDetail, TerrainMaterial, VertexLighting, VertexLitMaterial,
+    DETAIL_FADE_DISTANCE, DETAIL_REPEAT_PER_METRE, DETAIL_SECOND_SCALE, DETAIL_STRENGTH, LIGHTMAP_GAIN,
 };
 
 /// Spawns the level in [`Prepared`] (inserted as a resource) at startup.
@@ -14,8 +17,15 @@ pub struct LevelPlugin;
 impl Plugin for LevelPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "terrain.wesl");
-        app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
+        bevy::asset::embedded_asset!(app, "lightmapped.wesl");
+        bevy::asset::embedded_asset!(app, "vertexlit.wesl");
+        app.add_plugins((
+            MaterialPlugin::<TerrainMaterial>::default(),
+            MaterialPlugin::<LightmappedMaterial>::default(),
+            MaterialPlugin::<VertexLitMaterial>::default(),
+        ))
             .add_systems(Startup, spawn_level)
+            .add_systems(PostUpdate, crate::shade::update_shadow_tint.after(TransformSystems::Propagate))
             .add_systems(PostUpdate, follow_camera.before(TransformSystems::Propagate));
     }
 }
@@ -23,6 +33,11 @@ impl Plugin for LevelPlugin {
 /// Placement index of a rendered level object (see `respawn_level::MeshInstance::placement`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement(pub u32);
+
+/// Sun illuminance (lux) for a level whose `renderer.diffuseColor` peaks at 0.4.
+const SUN_LUX_AT_0_4: f32 = 9000.0;
+/// Ambient brightness (cd/m²) for a level whose `renderer.ambientColor` peaks at 0.1.
+const AMBIENT_AT_0_1: f32 = 4000.0;
 
 /// The sky dome: kept centred on the camera.
 #[derive(Component)]
@@ -39,8 +54,13 @@ fn spawn_level(
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
+    mut lightmapped_materials: ResMut<Assets<LightmappedMaterial>>,
+    mut vertex_materials: ResMut<Assets<VertexLitMaterial>>,
 ) {
     let p = &mut *prepared;
+    if let Some(bits) = p.shadow.take() {
+        commands.insert_resource(crate::shade::ShadowMask { bits });
+    }
     let mesh_handles: Vec<Handle<Mesh>> = std::mem::take(&mut p.meshes).into_iter().map(|m| meshes.add(m)).collect();
     let image_handles: Vec<Handle<Image>> = std::mem::take(&mut p.images).into_iter().map(|i| images.add(i)).collect();
     let mat_handles: Vec<Handle<StandardMaterial>> = p
@@ -91,11 +111,80 @@ fn spawn_level(
         }
     }
 
-    // Objects: one entity per placed mesh, one child per material part.
+    // Objects: one entity per placed mesh, one child per material part. Objects with a
+    // baked lightmap draw texture x lightmap; the rest use BF1942's vertex lighting, with
+    // the sun term removed where the terrain shadow mask says they stand in shadow.
+    let s = &p.settings;
+    let lighting = VertexLighting {
+        ambient: Vec3::from(s.ambient_color) + Vec3::from(s.global_ambient),
+        diffuse: Vec3::from(s.sun_color),
+        sun: s.sun_direction,
+    };
+    commands.insert_resource(lighting);
+    enum Part {
+        Standard(Handle<StandardMaterial>),
+        Lightmapped(Handle<LightmappedMaterial>),
+        VertexLit(Handle<VertexLitMaterial>),
+    }
+    let mut lit_cache: HashMap<(usize, usize), Handle<LightmappedMaterial>> = HashMap::new();
+    let mut vertex_cache: HashMap<(usize, u8), Handle<VertexLitMaterial>> = HashMap::new();
     for o in &p.objects {
-        commands.spawn((o.transform, Visibility::default(), Name::new(o.name.clone()), Placement(o.placement))).with_children(|c| {
-            for &(m, mat) in &o.parts {
-                c.spawn((Mesh3d(mesh_handles[m].clone()), MeshMaterial3d(mat_handles[mat].clone())));
+        let mut parts = Vec::with_capacity(o.parts.len());
+        let mut tinted = Vec::new();
+        for &(m, mat) in &o.parts {
+            let base = || materials.get(&mat_handles[mat]).cloned().unwrap_or_default();
+            let part = match o.lightmap {
+                Some(lm) => Part::Lightmapped(
+                    lit_cache
+                        .entry((mat, lm))
+                        .or_insert_with(|| {
+                            lightmapped_materials.add(LightmappedMaterial {
+                                base: base(),
+                                extension: Lightmapped {
+                                    params: Vec4::new(LIGHTMAP_GAIN, 0.0, 0.0, 0.0),
+                                    lightmap: Some(image_handles[lm].clone()),
+                                },
+                            })
+                        })
+                        .clone(),
+                ),
+                // `lighting false` materials (glows, decals) stay unlit.
+                None if p.materials[mat].unlit => Part::Standard(mat_handles[mat].clone()),
+                None if o.dynamic => {
+                    // Vehicles get their own materials so the shadow can follow them.
+                    let h = vertex_materials.add(lighting.material(base(), 1.0));
+                    tinted.push(h.clone());
+                    Part::VertexLit(h)
+                }
+                None => {
+                    // Static: shared per material and sun step.
+                    let step = (o.sun.clamp(0.0, 1.0) * 20.0).round() as u8;
+                    Part::VertexLit(
+                        vertex_cache
+                            .entry((mat, step))
+                            .or_insert_with(|| {
+                                vertex_materials.add(VertexLitMaterial {
+                                    base: base(),
+                                    extension: lighting.extension(f32::from(step) / 20.0, p.materials[mat].flat_light),
+                                })
+                            })
+                            .clone(),
+                    )
+                }
+            };
+            parts.push((mesh_handles[m].clone(), part));
+        }
+        let mut e = commands.spawn((o.transform, Visibility::default(), Name::new(o.name.clone()), Placement(o.placement)));
+        if !tinted.is_empty() {
+            e.insert(crate::shade::ShadowTinted::new(tinted));
+        }
+        e.with_children(|c| {
+            for (mesh, part) in parts {
+                match part {
+                    Part::Standard(h) => c.spawn((Mesh3d(mesh), MeshMaterial3d(h))),
+                    Part::Lightmapped(h) => c.spawn((Mesh3d(mesh), MeshMaterial3d(h))),
+                    Part::VertexLit(h) => c.spawn((Mesh3d(mesh), MeshMaterial3d(h))),
+                };
             }
         });
     }
@@ -139,19 +228,22 @@ fn spawn_level(
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(s.sun_color[0] / peak, s.sun_color[1] / peak, s.sun_color[2] / peak),
-            illuminance: light_consts::lux::AMBIENT_DAYLIGHT,
-            shadow_maps_enabled: true,
+            // Scaled by the level's `renderer.diffuseColor` (0.4 on Marshall Island, 0.3 on
+            // overcast Market Garden). No shadow maps: the original lights objects with baked
+            // lightmaps and has no dynamic building shadows.
+            illuminance: SUN_LUX_AT_0_4 * (peak / 0.4),
+            shadow_maps_enabled: false,
             ..default()
         },
         Transform::from_translation(Vec3::ZERO).looking_to(-sun_dir, Vec3::Y),
-        CascadeShadowConfigBuilder { num_cascades: 4, maximum_distance: 400.0, first_cascade_far_bound: 30.0, ..default() }.build(),
         Name::new("sun"),
     ));
     let a = s.ambient_color;
     let ap = a.iter().cloned().fold(0.01f32, f32::max);
     commands.insert_resource(GlobalAmbientLight {
         color: Color::srgb(a[0] / ap, a[1] / ap, a[2] / ap),
-        brightness: 2500.0,
+        // Scaled by `renderer.ambientColor`: overcast maps get flatter light.
+        brightness: AMBIENT_AT_0_1 * (ap / 0.1),
         ..default()
     });
     commands.insert_resource(ClearColor(srgb(s.fog_color)));

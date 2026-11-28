@@ -142,3 +142,14 @@ fn png_structure() {
     assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()), 3);
     assert!(png.ends_with(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xAE, 0x42, 0x60, 0x82]));
 }
+
+#[test]
+fn tga_colour_mapped() {
+    // 2x1, 8-bit indices into a 2-entry 24-bit palette (BGR), bottom-up.
+    let mut d = vec![0u8, 1, 1, 0, 0, 2, 0, 24, 0, 0, 0, 0, 2, 0, 1, 0, 8, 0];
+    d.extend_from_slice(&[0, 0, 255, 255, 255, 255]); // palette: red, white
+    d.extend_from_slice(&[1, 0]); // pixels: white, red
+    let img = respawn::image::decode_tga(&d).expect("decode");
+    assert_eq!(img.at(0, 0), &[255, 255, 255, 255]);
+    assert_eq!(img.at(1, 0), &[255, 0, 0, 255]);
+}

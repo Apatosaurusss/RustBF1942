@@ -164,13 +164,23 @@ fn main() -> ExitCode {
     // ---- Overview image
     // Colour map: texBaseName + "XXxZZ.dds" tiles (XX = column west to east, ZZ = row south to north).
     let vfs = vfs.borrow();
-    let base = &terrain.tex_base_name;
-    let mut grid: i32 = 0;
-    while vfs.exists(&format!("{base}{grid:02}x00.dds")) {
-        grid += 1;
-    }
+    // Fixed 256 m cells; cell (a, b) shows tile (a - texOffsetX, b - texOffsetY).
+    let base = respawn::path::normalize(&terrain.tex_base_name);
+    let tile_m = respawn::world::COLOR_TILE_METRES;
+    let grid = ((terrain.world_size / tile_m).ceil() as i32).max(1);
+    let (ox, oz) = terrain.tex_offset;
     let tiles: Vec<Vec<Option<Image>>> = (0..grid)
-        .map(|a| (0..grid).map(|b| vfs.read(&format!("{base}{a:02}x{b:02}.dds")).and_then(|d| decode_dds(&d))).collect())
+        .map(|a| {
+            (0..grid)
+                .map(|b| {
+                    let (xx, zz) = (a - ox, b - oz);
+                    if xx < 0 || zz < 0 {
+                        return None;
+                    }
+                    vfs.read(&format!("{base}{xx:02}x{zz:02}.dds")).and_then(|d| decode_dds(&d))
+                })
+                .collect()
+        })
         .collect();
 
     let mut img = Image::new(size, size);
@@ -184,14 +194,14 @@ fn main() -> ExitCode {
         for px in 0..size {
             let x = (px as f32 + 0.5) / sizef * ws;
             let z = (1.0 - (py as f32 + 0.5) / sizef) * ws;
-            let (u, v) = (x / ws, z / ws);
+            let (u, v) = (x / tile_m, z / tile_m);
             let mut col = [120f32, 120.0, 120.0];
-            if grid > 0 {
-                let ta = ((u * grid as f32) as i32).min(grid - 1);
-                let tb = ((v * grid as f32) as i32).min(grid - 1);
+            {
+                let ta = (u as i32).min(grid - 1);
+                let tb = (v as i32).min(grid - 1);
                 if let Some(t) = &tiles[ta as usize][tb as usize] {
-                    let lu = u * grid as f32 - ta as f32;
-                    let lv = v * grid as f32 - tb as f32;
+                    let lu = u - ta as f32;
+                    let lv = v - tb as f32;
                     let tx = ((lu * t.width as f32) as i32).clamp(0, t.width - 1);
                     let ty = ((lv * t.height as f32) as i32).clamp(0, t.height - 1);
                     let c = t.at(tx, ty);
