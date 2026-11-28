@@ -37,8 +37,12 @@ vertexCount x {
     u8  influenceCount
     influenceCount x { u16 bone; f32 weight; f32 offset[3] }   // offset relative to the bone
 }
-trailer                           // not decoded (50 bytes on the Sherman track)
+u16 boneCount
+boneCount x { u16 length; char name[length] }   // the bones `bone` indexes, by name
 ```
+
+Soldier skins list only the bones they use, in their own order (`usbody.skn` starts with
+`Bip01 Spine3`), so `bone` is resolved by name in the skeleton, not by index.
 
 The skin lists each position once; the mesh repeats positions per material and LOD, so
 mesh vertices are matched to skin vertices by position. Track vertices have one
@@ -53,7 +57,35 @@ vertex to `sum(weight * (bone + offset))`. For the Sherman this lowers the track
 bottom run by about 0.3 m from the bind pose, so it wraps the wheels as in the game.
 `setBoneOriginOffset` (the suspension pivot) is not used yet [inferred].
 
+## Soldiers
+
+A soldier (`BFSoldier`, e.g. `USSoldier` in `objects/soldiers/ussoldier/objects.con`)
+names its skeleton with `createSkeleton animations/USSoldier.ske` (67 bones: a 3ds Max
+Biped `Bip01`, finger bones, forearm twist bones `Bone01..09`, attachment bones `A` for
+the helmet, `backpack`, `HipPack`). Its parts are `SimpleObject`s with AnimatedMesh
+geometry: the third-person body, head and hands, and (`setIsFirstPersonPart 1`) the
+first-person body and hands. Close-up faces are bundles with their own face skeleton.
+Kits (`game.setKit <team> <i> <kit>` in a level's `init.con`) add `KitPart`s placed on a
+bone (`setBoneName A`) and the hand weapons; `game.setTeamSkin <team> <soldier>` picks
+the soldier per team.
+
+Skeleton matrices are parent-relative, column vectors (`parent = R * child + t`, R in
+the first three columns of each row). The root bone hangs from a frame with x right, y
+forward and z down. Skin offsets are in each bone's frame; a vertex is
+`sum(weight * bone(offset))` over its influences. The offsets of one vertex do not agree
+on a single rigid bind pose (up to 5 cm apart), so this weighted sum, not inverse bind
+matrices, is the skinning rule.
+
+Soldier `.sm` files and skin positions are in a mesh space with x left, y forward and z
+up: the skeleton space turned half way about y. A rigid part on a bone (a weapon on its
+base bone, a helmet on `A`) sees its `.sm` (Refractor axes) turned the same half turn:
+bone frame = `(-x, y, -z)` of the mesh. Hand weapon skeletons (`animations/K98.ske`)
+have the soldier's `Bip01 R Hand` as root; the weapon's main geometry sits on the root's
+first child (`BaseK98`) and its moving parts on the bones named by
+`bindToSkeletonPart`.
+
 ## Open questions
 
-- The `.skn` trailer, and the exact role of `setBoneOriginOffset`.
-- Soldier skeletons (`.ske` with parents) and `.baf` animations.
+- The exact role of `setBoneOriginOffset`.
+- What `setSkeletonCollisionBone <bone> a b material` arguments mean (Respawn puts its
+  own spheres along the head, spine and limb bones).

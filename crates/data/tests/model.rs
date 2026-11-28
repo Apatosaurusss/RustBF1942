@@ -249,3 +249,53 @@ fn skn_retail_skins_parse() {
     }
     assert!(n > 10 && empty * 10 < n, "{n} skins, {empty} empty");
 }
+
+fn retail_archive(name: &str) -> Option<respawn::archive::RfaArchive> {
+    let dir = std::env::var_os("RESPAWN_GAME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Program Files (x86)\EA Games\Battlefield 1942"));
+    let p = dir.join("Mods/bf1942/Archives").join(name);
+    if !p.exists() {
+        println!("  (skipped: {} not present)", p.display());
+        return None;
+    }
+    respawn::archive::RfaArchive::open(&p)
+}
+
+#[test]
+fn baf_retail_animations_parse() {
+    use respawn::model::baf::Animation;
+    use respawn::Mount;
+    let Some(a) = retail_archive("animations.rfa") else { return };
+    let mut n = 0;
+    for f in a.list().iter().filter(|f| f.ends_with(".baf")) {
+        let anim = Animation::parse(&a.read(f).unwrap()).unwrap_or_else(|e| panic!("{f}: {e}"));
+        assert!(anim.frames > 0 && !anim.bones.is_empty(), "{f}");
+        n += 1;
+    }
+    assert!(n > 1000, "{n} animations");
+
+    // The standing lower-body cycle: 11 leg bones, 18 frames; the calf hangs 0.48 m below
+    // the knee like in the skeleton, and the pelvis root sits about 1 m from the origin.
+    let stand = Animation::parse(&a.read("animations/standwalkrun/lowerbody/3pstandlower.baf").unwrap()).unwrap();
+    assert_eq!((stand.frames, stand.bones.len()), (18, 11));
+    let calf = stand.bone("Bip01 L Calf").unwrap();
+    assert!((calf.positions[0].x - 0.4803).abs() < 1e-3, "{:?}", calf.positions[0]);
+    let root = stand.bone("bip01").unwrap();
+    assert!((root.positions[0].z + 1.0).abs() < 0.01, "{:?}", root.positions[0]);
+    // A 1p weapon animation drives the arms, the hands and the forearm twist bones.
+    let fire = Animation::parse(&a.read("animations/weaponhandling/1p/k98/1pfirek98.baf").unwrap()).unwrap();
+    assert!(fire.bone("Bip01 R Hand").is_some() && fire.bone("Wrist bone Right").is_some());
+}
+
+#[test]
+fn skn_soldier_skin_names_its_bones() {
+    use respawn::model::skin::Skin;
+    use respawn::Mount;
+    let Some(a) = retail_archive("animations.rfa") else { return };
+    let s = Skin::parse(&a.read("animations/usbody.skn").unwrap()).unwrap();
+    assert_eq!(s.bones.len(), 19);
+    assert_eq!(s.bones[0], "Bip01 Spine3");
+    let max = s.vertices.iter().flat_map(|v| v.influences.iter().map(|i| i.bone)).max().unwrap();
+    assert!(usize::from(max) < s.bones.len());
+}

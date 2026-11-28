@@ -4,6 +4,7 @@
 //! - [`collision::CollisionWorld`]: terrain heightfield plus static-object collision
 //!   triangles, in right-handed world coordinates (see `respawn_level::coords`).
 //! - [`soldier::Soldier`]: soldier movement (stances, speeds, jump, gravity, ground).
+//! - [`vehicle::Vehicle`]: cars and tanks (engine, gears, wheels, tracks).
 //!
 //! Nothing here depends on a renderer; the launcher drives it from Bevy.
 
@@ -14,6 +15,7 @@ pub mod health;
 pub mod materials;
 pub mod projectile;
 pub mod soldier;
+pub mod vehicle;
 pub mod weapons;
 
 /// Retail simulation rate: 30 ticks per second.

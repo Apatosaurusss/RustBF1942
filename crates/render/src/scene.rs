@@ -30,6 +30,14 @@ impl Plugin for LevelPlugin {
     }
 }
 
+/// Object names starting with this are hand weapons (the rest is the weapon template's
+/// name, lower-cased): spawned hidden, for the app to hold in front of the camera.
+pub const HELD_WEAPON_PREFIX: &str = "@weapon:";
+
+/// A hand weapon's model (see [`HELD_WEAPON_PREFIX`]); the name is the weapon template.
+#[derive(Component, Clone, Debug)]
+pub struct HeldWeapon(pub String);
+
 /// Placement index of a rendered level object (see `respawn_level::MeshInstance::placement`).
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement(pub u32);
@@ -175,6 +183,9 @@ fn spawn_level(
             parts.push((mesh_handles[m].clone(), part));
         }
         let mut e = commands.spawn((o.transform, Visibility::default(), Name::new(o.name.clone()), Placement(o.placement)));
+        if let Some(w) = o.name.strip_prefix(HELD_WEAPON_PREFIX) {
+            e.insert((HeldWeapon(w.to_ascii_lowercase()), Visibility::Hidden, bevy::light::NotShadowCaster));
+        }
         if !tinted.is_empty() {
             e.insert(crate::shade::ShadowTinted::new(tinted));
         }

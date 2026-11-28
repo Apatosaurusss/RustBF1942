@@ -22,6 +22,9 @@ use respawn_render::{prepare, sky_far, LevelPlugin, Prepared};
 use respawn_sim::collision::CollisionWorld;
 
 mod combat;
+mod effects;
+mod drive;
+mod soldiers;
 mod walk;
 use combat::{ArmoredObject, Combat, LOADOUT};
 use respawn_sim::health::{Armor, SoldierTarget};
@@ -52,7 +55,8 @@ controls: F toggles flying and walking, F1 hides the HUD
   flying:  WASD move, E/Q up/down, Shift fast, scroll wheel speed,
            hold right mouse (or toggle with M) to look
   walking: WASD move, mouse look (Esc frees the cursor, click locks it), Space jump,
-           C crouch, Z prone, hold Left Alt to walk slowly";
+           C crouch, Z prone, hold Left Alt to walk slowly, E get into a vehicle
+  driving: W/S throttle, A/D steer, mouse turns the camera, E get out";
 
 #[derive(Default)]
 struct Args {
@@ -64,6 +68,7 @@ struct Args {
     vehicles: bool,
     walk: bool,
     autofire: bool,
+    drive: Option<(f32, f32)>,
     weapon: Option<String>,
     camera: Option<Vec3>,
     look: Option<(f32, f32)>,
@@ -86,6 +91,16 @@ fn parse_args() -> Result<Args, String> {
             "--walk" => a.walk = true,
             // Testing aid: hold the trigger while walking (for scripted screenshots).
             "--autofire" => a.autofire = true,
+            // Testing aid: get into the nearest vehicle and hold throttle/steer (e.g. 1/0).
+            "--drive" => {
+                let v = value("--drive")?;
+                let mut parts = v.split('/').map(|s| s.parse::<f32>());
+                match (parts.next(), parts.next()) {
+                    (Some(Ok(t)), s) => a.drive = Some((t, s.and_then(Result::ok).unwrap_or(0.0))),
+                    _ => return Err(format!("bad --drive {v}")),
+                }
+                a.walk = true;
+            }
             // Testing aid: start with this weapon in hand (e.g. Bazooka).
             "--weapon" => a.weapon = Some(value("--weapon")?),
             "--camera" => {
@@ -178,8 +193,22 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let before: std::collections::HashMap<u32, f32> = level.instances.iter().map(|i| (i.placement, i.transform.translation.y)).collect();
     let settled = level.settle_vehicles(&vfs.borrow());
+    // How far each vehicle was lifted, so the driving sim starts where it is drawn.
+    let lifts: std::collections::HashMap<u32, f32> = level
+        .instances
+        .iter()
+        .filter_map(|i| before.get(&i.placement).map(|b| (i.placement, i.transform.translation.y - b)))
+        .filter(|(_, d)| d.abs() > 1e-4)
+        .collect();
+    // Soldier, kit and hand weapon models are prepared with the level (shared textures,
+    // the level's lighting); they take no part in collision.
+    let level_instances = level.instances.len();
+    let mut soldier_models = soldiers::SoldierLibrary::load(&mut level, &vfs.borrow(), &LOADOUT);
     let prepared = prepare(&vfs.borrow(), &level);
+    soldier_models.take_meshes(&prepared);
+    level.instances.truncate(level_instances);
     let t_col = Instant::now();
     let collision = CollisionWorld::build(&vfs.borrow(), level.terrain.take(), &level.instances);
     let (weapons, armored, soldier_targets) = {
@@ -211,7 +240,7 @@ fn main() -> ExitCode {
             .map(|o| {
                 let p = respawn_level::coords::position(o.position);
                 let ground = collision.ground_below(p.x, p.z, p.y + 3.0).unwrap_or(p.y);
-                SoldierTarget::new(Vec3::new(p.x, ground, p.z), o.rotation.x.to_radians(), o.team)
+                SoldierTarget::new(Vec3::new(p.x, ground, p.z), o.rotation.x.to_radians(), soldiers::spawn_team(&objects, &o.template_name, o.team))
             })
             // Spawn points come in pairs (one per team) at the same spot: keep one.
             .fold(Vec::<SoldierTarget>::new(), |mut acc, s| {
@@ -286,8 +315,38 @@ fn main() -> ExitCode {
                 println!("  soldier team {} at {:.0}/{:.0}/{:.0}", s.team, s.position.x, s.position.y, -s.position.z);
             }
         }
+        if std::env::var_os("RESPAWN_LIST_PROPS").is_some() {
+            // Vertex-lit static props (no lightmap, not trees, not vehicles), Refractor
+            // coordinates, with their radius, for lighting checks.
+            let s = prepared.settings.sun_direction;
+            println!("sun {:.3} {:.3}", s.x, -s.z);
+            for o in &prepared.objects {
+                if o.dynamic || o.lightmap.is_some() || o.parts.iter().any(|&(_, m)| prepared.materials[m].flat_light) {
+                    continue;
+                }
+                let mut r = 0.0f32;
+                for &(m, _) in &o.parts {
+                    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(v)) =
+                        prepared.meshes[m].attribute(bevy::mesh::Mesh::ATTRIBUTE_POSITION)
+                    {
+                        for q in v {
+                            r = r.max(Vec3::from(*q).length());
+                        }
+                    }
+                }
+                let t = o.transform.translation;
+                println!("prop {} {:.1} {:.1} {:.1} {:.1} {:.2}", o.name.replace(' ', "_"), t.x, t.y, -t.z, r, o.sun);
+            }
+            for s in &soldier_targets {
+                println!("spawn {:.1} {:.1} {:.1}", s.position.x, s.position.y, -s.position.z);
+            }
+        }
         return ExitCode::SUCCESS;
     }
+    let effects = effects::prepare(&vfs.borrow(), &level);
+    let mut garage = drive::Garage::build(&vfs.borrow(), &level, &collision, &lifts);
+    garage.autopilot = args.drive.map(|(throttle, steer)| respawn_sim::vehicle::VehicleInput { throttle, steer });
+    println!("  driving: {} drivable vehicles", garage.vehicles.len());
     drop(level);
 
     let mut combat = Combat::new(materials, weapons, armored, soldier_targets);
@@ -296,7 +355,7 @@ fn main() -> ExitCode {
             combat.select(i);
         }
     }
-    run_viewer(args, prepared, collision, combat)
+    run_viewer(args, prepared, collision, combat, effects, garage, soldier_models)
 }
 
 #[derive(Resource)]
@@ -307,21 +366,35 @@ struct Launch {
     frames: u32,
 }
 
-fn run_viewer(args: Args, prepared: Prepared, collision: CollisionWorld, combat: Combat) -> ExitCode {
+fn run_viewer(
+    args: Args,
+    prepared: Prepared,
+    collision: CollisionWorld,
+    combat: Combat,
+    effects: respawn_render::PreparedEffects,
+    garage: drive::Garage,
+    soldier_models: soldiers::SoldierLibrary,
+) -> ExitCode {
     let title = format!("Respawn: {}", prepared.name);
     let exit = App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title,
                 resolution: WindowResolution::new(args.size.0, args.size.1),
-                present_mode: PresentMode::AutoVsync,
+                present_mode: PresentMode::AutoNoVsync,
                 ..default()
             }),
             ..default()
         }))
         .add_plugins((FreeCameraPlugin, LevelPlugin, WalkPlugin { start_walking: args.walk, autofire: args.autofire }))
         .insert_resource(Walk::new(collision))
+        .insert_resource(garage)
+        .add_plugins(drive::DrivePlugin)
         .insert_resource(combat)
+        .insert_resource(effects)
+        .add_plugins(effects::CombatEffectsPlugin)
+        .insert_resource(soldier_models)
+        .add_plugins(soldiers::SoldierPlugin)
         .insert_resource(prepared)
         .insert_resource(Launch { camera: args.camera, look: args.look, screenshot: args.screenshot, frames: args.frames })
         .add_systems(Startup, (spawn_camera, spawn_hud))
@@ -351,9 +424,15 @@ fn spawn_camera(mut commands: Commands, prepared: Res<Prepared>, launch: Res<Lau
         }
     };
     let s = &prepared.settings;
+    // Preserve the vertical coverage of an 80-degree horizontal view at 4:3.
+    let fov = 2.0 * (40.0_f32.to_radians().tan() * 0.75).atan();
     commands.spawn((
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { fov: 70f32.to_radians(), near: 0.2, far: sky_far(&prepared), ..default() }),
+        // Direct draws avoid costly indirect instance preparation in this viewer.
+        bevy::render::view::NoIndirectDrawing,
+        Msaa::Off,
+        // Keep the near plane in front of the camera-mounted arms and weapon.
+        Projection::Perspective(PerspectiveProjection { fov, near: 0.05, far: sky_far(&prepared), ..default() }),
         Transform { translation: start, rotation, ..default() },
         DistanceFog {
             color: Color::srgb(s.fog_color[0], s.fog_color[1], s.fog_color[2]),
@@ -379,21 +458,24 @@ fn spawn_hud(mut commands: Commands) {
 }
 
 fn update_hud(
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     prepared: Res<Prepared>,
     walk: Res<Walk>,
     combat: Res<Combat>,
+    garage: Res<drive::Garage>,
     cam: Query<&Transform, With<Camera3d>>,
     mut hud: Query<&mut Text, With<Hud>>,
-    mut fps: Local<f32>,
+    mut frame_time: Local<f32>,
 ) {
     let dt = time.delta_secs().max(1e-4);
-    *fps = if *fps == 0.0 { 1.0 / dt } else { *fps * 0.95 + 0.05 / dt };
+    *frame_time = if *frame_time == 0.0 { dt } else { *frame_time * 0.95 + 0.05 * dt };
     let (Ok(t), Ok(mut text)) = (cam.single(), hud.single_mut()) else { return };
     let p = t.translation;
     let fwd = t.forward();
     let yaw = fwd.x.atan2(-fwd.z).to_degrees().rem_euclid(360.0);
-    let mode = if walk.walking {
+    let mode = if let Some(line) = drive::hud_line(&garage) {
+        line
+    } else if walk.walking {
         let s = &walk.soldier;
         let speed = Vec3::new(s.velocity.x, 0.0, s.velocity.z).length();
         format!(
@@ -407,10 +489,10 @@ fn update_hud(
     } else {
         "flying\nWASD move, E/Q up/down, Shift fast, scroll speed, hold right mouse (or M) to look, F walk, F1 hide".to_string()
     };
-    text.0 = format!(
+    text.set_if_neq(Text::new(format!(
         "Respawn | {} | {:.0} fps\npos {:.0}/{:.0}/{:.0}  heading {:.0}  {mode}",
-        prepared.name, *fps, p.x, p.y, -p.z, yaw
-    );
+        prepared.name, frame_time.recip(), p.x, p.y, -p.z, yaw
+    )));
 }
 
 fn toggle_hud(keys: Res<ButtonInput<KeyCode>>, mut hud: Query<&mut Visibility, With<Hud>>) {

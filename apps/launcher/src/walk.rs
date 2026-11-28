@@ -3,7 +3,7 @@
 //! F toggles between the free camera and walking. While walking: WASD move, mouse
 //! looks (cursor locked; Esc releases, click re-locks), Space jumps, C crouches,
 //! Z goes prone, hold Left Alt to walk slowly. Left mouse fires, R reloads, 1-5 pick a
-//! weapon (see `combat`).
+//! weapon (see `combat`). E near a vehicle gets in (see `drive`).
 
 use bevy::camera_controller::free_camera::FreeCameraState;
 use bevy::input::mouse::AccumulatedMouseMotion;
@@ -57,6 +57,13 @@ impl Walk {
         self.clock = TickClock::new();
         self.walking = true;
     }
+
+    /// Stand the soldier at `feet`, facing `yaw` (getting out of a vehicle).
+    pub fn place(&mut self, feet: Vec3, yaw: f32) {
+        self.soldier = Soldier::spawn(feet, yaw);
+        self.stance = Stance::Standing;
+        self.prev_eye = self.soldier.eye();
+    }
 }
 
 pub struct WalkPlugin {
@@ -76,7 +83,7 @@ impl Plugin for WalkPlugin {
         app.insert_resource(StartWalking(self.start_walking))
             .insert_resource(AutoFire(self.autofire))
             .add_systems(PostStartup, (start_mode, spawn_soldier_models))
-            .add_systems(Update, (toggle_mode, walk_update, sync_targets, draw_combat).chain());
+            .add_systems(Update, (toggle_mode, walk_update, sync_targets, draw_combat).chain().after(crate::drive::DriveSet));
     }
 }
 
@@ -130,6 +137,7 @@ fn toggle_mode(
 }
 
 fn walk_update(
+    garage: Res<crate::drive::Garage>,
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -148,6 +156,11 @@ fn walk_update(
         set_cursor(&mut windows, false);
     } else if !locked && buttons.just_pressed(MouseButton::Left) {
         set_cursor(&mut windows, true);
+    }
+    // In a vehicle: `drive` moves the soldier and the camera.
+    if garage.driving.is_some() {
+        walk.clock = TickClock::new();
+        return;
     }
 
     let walk = &mut *walk;

@@ -315,7 +315,7 @@ pub fn prepare(vfs: &Vfs, level: &LoadedLevel) -> Prepared {
     out
 }
 
-fn decode(path: &str, bytes: &[u8]) -> Option<rimage::Image> {
+pub(crate) fn decode(path: &str, bytes: &[u8]) -> Option<rimage::Image> {
     if path.ends_with(".tga") {
         rimage::decode_tga(bytes)
     } else {
@@ -337,7 +337,7 @@ fn checker() -> rimage::Image {
 
 /// RGBA8 sRGB image with a full box-filtered mip chain and a trilinear,
 /// anisotropic sampler (repeat, or clamp for terrain tiles).
-fn to_bevy_image(img: &rimage::Image, clamp: bool) -> Image {
+pub(crate) fn to_bevy_image(img: &rimage::Image, clamp: bool) -> Image {
     let (mut w, mut h) = (img.width.max(1) as u32, img.height.max(1) as u32);
     let mut data = img.rgba.clone();
     let mut level = img.rgba.clone();

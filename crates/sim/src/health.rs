@@ -118,8 +118,9 @@ impl Armor {
 }
 
 /// Soldier hit zones as spheres above the feet: (x right, y up, radius, material).
-/// Retail uses skeleton bones (spec 6); these spheres approximate a standing soldier
-/// until animated skeletons exist: head 40, torso 41, limbs 42.
+/// Retail uses skeleton bones (spec 6); a target whose model is animated gets
+/// [`SoldierTarget::zones`] from its skeleton instead. These spheres approximate a
+/// standing soldier for targets without one: head 40, torso 41, limbs 42.
 pub const SOLDIER_ZONES: [(f32, f32, f32, u32); 10] = [
     (0.0, 1.62, 0.13, 40),
     (0.0, 1.38, 0.20, 41),
@@ -149,11 +150,24 @@ pub struct SoldierTarget {
     pub armor: Armor,
     /// Seconds until a dead target stands up again.
     pub respawn_in: f32,
+    /// Stance the target holds (its model animates to match).
+    pub stance: crate::soldier::Stance,
+    /// Hit zones from the animated skeleton, world space: (centre, radius, material).
+    /// Empty: [`SOLDIER_ZONES`] around a standing soldier.
+    pub zones: Vec<(Vec3, f32, u32)>,
 }
 
 impl SoldierTarget {
     pub fn new(position: Vec3, yaw: f32, team: i32) -> SoldierTarget {
-        SoldierTarget { position, yaw, team, armor: Armor::new(SOLDIER_HP), respawn_in: 0.0 }
+        SoldierTarget {
+            position,
+            yaw,
+            team,
+            armor: Armor::new(SOLDIER_HP),
+            respawn_in: 0.0,
+            stance: crate::soldier::Stance::Standing,
+            zones: Vec::new(),
+        }
     }
 
     fn zone_centre(&self, z: &(f32, f32, f32, u32)) -> Vec3 {
@@ -166,25 +180,37 @@ impl SoldierTarget {
         if self.armor.dead() {
             return None;
         }
-        // Cheap reject against a bounding sphere around the body.
+        // Cheap reject against a bounding sphere around the body (a prone soldier
+        // reaches about 1.8 m from his feet).
         let mid = self.position + Vec3::Y * 0.9;
-        if point_segment_distance(mid, start, end) > 1.2 {
+        if point_segment_distance(mid, start, end) > 2.0 {
             return None;
         }
+        let zones: Vec<(Vec3, f32, u32)> = if self.zones.is_empty() {
+            SOLDIER_ZONES.iter().map(|z| (self.zone_centre(z), z.2, z.3)).collect()
+        } else {
+            self.zones.clone()
+        };
         let mut best: Option<(f32, u32, Vec3)> = None;
-        for z in &SOLDIER_ZONES {
-            if let Some(t) = segment_sphere(start, end, self.zone_centre(z), z.2) {
+        for (c, r, m) in zones {
+            if let Some(t) = segment_sphere(start, end, c, r) {
                 if best.is_none_or(|b| t < b.0) {
-                    best = Some((t, z.3, start + (end - start) * t));
+                    best = Some((t, m, start + (end - start) * t));
                 }
             }
         }
         best
     }
 
-    /// Chest position (cover test target for explosions).
+    /// Chest position (cover test target for explosions): the highest torso zone of the
+    /// animated skeleton, else 1.2 m above the feet.
     pub fn chest(&self) -> Vec3 {
-        self.position + Vec3::Y * 1.2
+        self.zones
+            .iter()
+            .filter(|z| z.2 == 41)
+            .map(|z| z.0)
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap_or(self.position + Vec3::Y * 1.2)
     }
 }
 
@@ -284,6 +310,14 @@ mod tests {
         let legs = s.segment_hit(Vec3::new(0.11, 0.6, 10.0), Vec3::new(0.11, 0.6, -10.0)).unwrap();
         assert_eq!(legs.1, 42);
         assert!(s.segment_hit(Vec3::new(3.0, 1.0, 10.0), Vec3::new(3.0, 1.0, -10.0)).is_none());
+        // Zones from a skeleton replace the standing spheres: a prone soldier's head lies
+        // forward on the ground.
+        let mut prone = SoldierTarget::new(Vec3::ZERO, 0.0, 1);
+        prone.zones = vec![(Vec3::new(0.0, 0.25, -1.5), 0.12, 40), (Vec3::new(0.0, 0.2, -0.8), 0.2, 41)];
+        assert!(prone.segment_hit(Vec3::new(0.0, 1.62, 10.0), Vec3::new(0.0, 1.62, -10.0)).is_none());
+        let h = prone.segment_hit(Vec3::new(5.0, 0.25, -1.5), Vec3::new(-5.0, 0.25, -1.5)).unwrap();
+        assert_eq!(h.1, 40);
+        assert!((prone.chest() - Vec3::new(0.0, 0.2, -0.8)).length() < 1e-6);
     }
 
     #[test]

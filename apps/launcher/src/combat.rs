@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
-use respawn_render::{Placement, ShadowTinted, VertexLighting, VertexLitMaterial};
+use respawn_render::Placement;
 use respawn_sim::collision::{CollisionWorld, HitKind, NO_OBJECT};
 use respawn_sim::damage::{direct_hit, DamageBreakdown};
 use respawn_sim::health::{Armor, ArmorEvent, Explosion, SoldierTarget, SOLDIER_MATERIAL};
@@ -34,6 +34,17 @@ pub struct Impact {
     pub radius: f32,
 }
 
+/// Something visible happened in combat; `effects.rs` turns these into BF1942 effects.
+#[derive(Clone, Debug)]
+pub enum FxEvent {
+    /// The weapon at this index fired a round.
+    Fire { weapon: usize },
+    /// A projectile hit something: the material cell `[attacker][defender]` names the effect.
+    Impact { point: Vec3, normal: Vec3, direction: Vec3, attacker: u32, defender: u32, kind: HitKind },
+    /// An armoured object was destroyed (its template's `addArmorEffect 0` effects start).
+    Destroyed { template: String, position: Vec3 },
+}
+
 /// A placed object with armour (vehicles, some fixed guns).
 pub struct ArmoredObject {
     pub name: String,
@@ -56,6 +67,10 @@ pub struct Combat {
     pub destroyed: Vec<u32>,
     pub last_hit: Option<String>,
     pub kills: u32,
+    /// Visual events since the effects system last drained them.
+    pub fx: Vec<FxEvent>,
+    /// Draw tracers and impact markers as gizmos (`RESPAWN_COMBAT_GIZMOS=1`).
+    pub debug_gizmos: bool,
     ticks: u32,
 }
 
@@ -90,6 +105,8 @@ impl Combat {
             destroyed: Vec::new(),
             last_hit: None,
             kills: 0,
+            fx: Vec::new(),
+            debug_gizmos: std::env::var_os("RESPAWN_COMBAT_GIZMOS").is_some_and(|v| v != "0"),
             ticks: 0,
         }
     }
@@ -124,6 +141,7 @@ impl Combat {
         self.destroyed.push(placement);
         self.kills += 1;
         if let Some(o) = self.objects.get(&placement) {
+            self.fx.push(FxEvent::Destroyed { template: o.name.clone(), position: o.position });
             let a = &o.armor;
             // Death explosion (spec 4.4).
             if a.explosion_damage > 0.001 {
@@ -187,9 +205,10 @@ impl Combat {
             // Only the weapon in hand sees the trigger; the others keep their timers running.
             let held = i == current;
             if held && reload {
-                w.reload();
+                w.request_reload();
             }
             if let Some(shot) = w.tick(held && fire, frame, self.ticks) {
+                self.fx.push(FxEvent::Fire { weapon: i });
                 let p = &w.def.projectile;
                 self.projectiles.push(Projectile {
                     position: shot.origin,
@@ -225,6 +244,8 @@ impl Combat {
                 p.position = at;
                 let b = direct_hit(&self.table, proj, zone, p.distance_from_origin(), p.velocity, -p.velocity, 1.0);
                 let t = self.damage_soldier(i, b.damage);
+                let direction = p.velocity.normalize_or_zero();
+                self.fx.push(FxEvent::Impact { point: at, normal: -direction, direction, attacker: proj.material, defender: zone, kind: HitKind::Object });
                 (at, -p.velocity.normalize_or_zero(), vec![format!("{} on {} ({}): {}", def.name, t, zone_name(zone), breakdown(&b))])
             } else {
                 match outcome {
@@ -242,6 +263,14 @@ impl Combat {
                         };
                         let target = what.unwrap_or_else(|| format!("{:?}", hit.kind).to_lowercase());
                         self.impacts.push(Impact { point: hit.point, normal: hit.normal, kind: hit.kind, age: 0.0, radius: 0.0 });
+                        self.fx.push(FxEvent::Impact {
+                            point: hit.point,
+                            normal: hit.normal,
+                            direction: p.velocity.normalize_or_zero(),
+                            attacker: proj.material,
+                            defender: u32::from(hit.material),
+                            kind: hit.kind,
+                        });
                         (hit.point, hit.normal, vec![format!("{} on {}: {}", def.name, target, breakdown(&b))])
                     }
                 }
@@ -319,36 +348,8 @@ impl Combat {
 #[derive(Component)]
 pub struct SoldierModel(pub usize);
 
-/// Spawn a simple model per soldier target: a team-coloured body and a head, vertex-lit
-/// like the rest of the level, with its own materials so the shadow mask can darken it.
-pub fn spawn_soldier_models(
-    mut commands: Commands,
-    combat: Res<Combat>,
-    lighting: Res<VertexLighting>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<VertexLitMaterial>>,
-) {
-    let body = meshes.add(Capsule3d::new(0.22, 0.9));
-    let head = meshes.add(Sphere::new(0.13));
-    let team_colour = |team: i32| match team {
-        1 => Color::srgb(0.55, 0.15, 0.12),
-        2 => Color::srgb(0.15, 0.25, 0.55),
-        _ => Color::srgb(0.4, 0.4, 0.4),
-    };
-    let skin_colour = Color::srgb(0.8, 0.65, 0.5);
-    respawn::log_debug!("spawning {} soldier target models", combat.soldiers.len());
-    for (i, s) in combat.soldiers.iter().enumerate() {
-        let mat = materials.add(lighting.material(StandardMaterial { base_color: team_colour(s.team), ..default() }, 1.0));
-        let skin = materials.add(lighting.material(StandardMaterial { base_color: skin_colour, ..default() }, 1.0));
-        let tint = ShadowTinted::new(vec![mat.clone(), skin.clone()]);
-        commands
-            .spawn((Transform::from_translation(s.position).with_rotation(Quat::from_rotation_y(-s.yaw)), Visibility::default(), SoldierModel(i), tint))
-            .with_children(|c| {
-                c.spawn((Mesh3d(body.clone()), MeshMaterial3d(mat), Transform::from_xyz(0.0, 0.89, 0.0)));
-                c.spawn((Mesh3d(head.clone()), MeshMaterial3d(skin), Transform::from_xyz(0.0, 1.62, 0.0)));
-            });
-    }
-}
+/// Soldier target models: BF1942's soldiers, animated (see `soldiers`).
+pub use crate::soldiers::spawn_soldier_models;
 
 /// Show or hide soldier models; despawn destroyed objects' meshes.
 pub fn sync_targets(
@@ -371,9 +372,14 @@ pub fn sync_targets(
     }
 }
 
-/// Draw tracers, impact markers and explosion spheres; age markers out.
+/// Draw tracers, impact markers and explosion spheres when `debug_gizmos` is on; age
+/// markers out. Real effects come from `effects.rs`.
 pub fn draw_combat(time: Res<Time>, mut combat: ResMut<Combat>, mut gizmos: Gizmos) {
     let dt = time.delta_secs();
+    if !combat.debug_gizmos {
+        combat.impacts.clear();
+        return;
+    }
     for &(a, b) in &combat.trails {
         gizmos.line(a, b, Color::srgb(1.0, 0.85, 0.4));
     }

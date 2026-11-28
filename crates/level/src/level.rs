@@ -345,6 +345,30 @@ impl LoadedLevel {
         lifts.len()
     }
 
+    /// The meshes of an object template (e.g. a hand weapon), in the template's own
+    /// space (right-handed), as the level would draw it.
+    pub fn template_meshes(&self, vfs: &Vfs, name: &str) -> Vec<MeshInstance> {
+        let (Some(objects), Some(geoms)) = (self.templates.get("objecttemplate"), self.templates.get("geometrytemplate")) else {
+            return Vec::new();
+        };
+        let (objects, geoms) = (objects.borrow(), geoms.borrow());
+        let opt = LoadOptions::default();
+        let mut stats = LoadStats::default();
+        let mut ex = Expander {
+            vfs,
+            objects: &objects,
+            geoms: &geoms,
+            opt: &opt,
+            level_dir: &self.dir,
+            out: Vec::new(),
+            stats: &mut stats,
+            placement: u32::MAX,
+            root: name.to_ascii_lowercase(),
+        };
+        ex.expand(name, Affine3A::IDENTITY, name, 0, 0);
+        ex.out
+    }
+
     /// Where to put the camera first: the team-1 pre-spawn camera, else above the map centre.
     pub fn start_position(&self) -> Vec3 {
         if let Some(p) = self.settings.camera_start.values().next() {

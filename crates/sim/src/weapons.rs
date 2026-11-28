@@ -146,6 +146,8 @@ pub struct Firearm {
     pub mags: i32,
     rof_ticks: u32,
     reload_ticks: u32,
+    /// A reload asked for while the rate-of-fire timer still ran: starts when it can.
+    reload_wanted: bool,
     trigger_held: bool,
     /// Accumulated fire deviation.
     pub fire_accum: f32,
@@ -165,6 +167,7 @@ impl Firearm {
             mags: def.num_of_mag,
             rof_ticks: 0,
             reload_ticks: 0,
+            reload_wanted: false,
             trigger_held: false,
             fire_accum: 0.0,
             def,
@@ -178,6 +181,20 @@ impl Firearm {
     /// Current total deviation (percent of distance).
     pub fn deviation(&self) -> f32 {
         self.def.min_dev + self.fire_accum
+    }
+
+    /// The reload input. The original polls the held key every tick, so a press during
+    /// the rate-of-fire timer still reloads once the timer ends; a tap is kept until then.
+    /// Dropped when a reload can't happen at all (full magazine, no spare magazine).
+    pub fn request_reload(&mut self) {
+        if !self.reload() && self.reload_possible() {
+            self.reload_wanted = true;
+        }
+    }
+
+    /// Whether a reload is allowed apart from the running timers.
+    fn reload_possible(&self) -> bool {
+        self.def.mag_size > 0 && self.rounds != self.def.mag_size && !(self.mags >= 0 && self.mags < 2)
     }
 
     /// Start a reload if allowed (spec 7.4). Partial magazines are thrown away.
@@ -214,6 +231,14 @@ impl Firearm {
         }
         if self.rof_ticks > 0 {
             self.rof_ticks -= 1;
+        }
+        if self.reload_wanted {
+            if !self.reload_possible() {
+                self.reload_wanted = false;
+            } else if self.reload() {
+                self.reload_wanted = false;
+                return None;
+            }
         }
         if !pressed || self.rof_ticks > 0 {
             return None;
@@ -309,6 +334,28 @@ mod tests {
         let shots = (0..15).filter(|i| auto.tick(true, FRAME, *i).is_some()).count();
         assert_eq!(shots, 5); // every 3 ticks, magazine of 5
         assert_eq!(auto.rounds, 0);
+    }
+
+    #[test]
+    fn reload_pressed_between_shots_starts_when_the_timer_ends() {
+        let mut w = Firearm::new(def(true, 10.0));
+        let frame = (Vec3::ZERO, Vec3::NEG_Z, Vec3::X, Vec3::Y);
+        assert!(w.tick(true, frame, 0).is_some()); // fire: the rate-of-fire timer runs
+        w.request_reload(); // refused now (timer), but kept
+        assert!(!w.reloading());
+        let mut started = false;
+        for t in 1..10 {
+            w.tick(false, frame, t);
+            started |= w.reloading();
+        }
+        assert!(started, "a reload pressed between shots must still happen");
+        // A full magazine drops the request.
+        let mut full = Firearm::new(def(true, 10.0));
+        full.request_reload();
+        for t in 0..10 {
+            full.tick(false, frame, t);
+            assert!(!full.reloading());
+        }
     }
 
     #[test]

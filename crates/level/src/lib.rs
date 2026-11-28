@@ -11,6 +11,7 @@
 //! triangle winding.
 
 pub mod coords;
+pub mod effects;
 pub mod install;
 pub mod level;
 pub mod material;

@@ -7,7 +7,7 @@
 //!     u8  influenceCount
 //!     influenceCount x { u16 bone; f32 weight; f32 offset[3] }   // offset in bone space
 //! }
-//! trailer (not decoded)
+//! u16 boneCount; boneCount x { u16 length; char name[length] }   // `bone` indexes this
 //! ```
 //!
 //! A skin vertex is matched to mesh vertices by position: the mesh stores each
@@ -33,6 +33,9 @@ pub struct SkinVertex {
 #[derive(Clone, Debug, Default)]
 pub struct Skin {
     pub vertices: Vec<SkinVertex>,
+    /// Bone names that [`Influence::bone`] indexes (soldier skins list only the bones they
+    /// use, in their own order). Empty when the trailer is missing or unreadable.
+    pub bones: Vec<String>,
 }
 
 fn f32_at(b: &[u8], p: usize) -> Option<f32> {
@@ -41,6 +44,20 @@ fn f32_at(b: &[u8], p: usize) -> Option<f32> {
 
 fn vec3_at(b: &[u8], p: usize) -> Option<Vec3> {
     Some(Vec3 { x: f32_at(b, p)?, y: f32_at(b, p + 4)?, z: f32_at(b, p + 8)? })
+}
+
+/// The trailer: `u16 count` then `count` length-prefixed names.
+fn bone_names(b: &[u8]) -> Option<Vec<String>> {
+    let n = usize::from(u16::from_le_bytes(b.get(0..2)?.try_into().ok()?));
+    let mut p = 2;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let len = usize::from(u16::from_le_bytes(b.get(p..p + 2)?.try_into().ok()?));
+        let s = b.get(p + 2..p + 2 + len)?;
+        out.push(crate::latin1_decode(s.split(|c| *c == 0).next().unwrap_or_default()));
+        p += 2 + len;
+    }
+    Some(out)
 }
 
 impl Skin {
@@ -70,7 +87,7 @@ impl Skin {
             }
             vertices.push(SkinVertex { position, influences });
         }
-        Ok(Skin { vertices })
+        Ok(Skin { vertices, bones: bone_names(b.get(p..).unwrap_or_default()).unwrap_or_default() })
     }
 
     pub fn load(vfs: &Vfs, path: &str) -> Result<Skin, String> {
